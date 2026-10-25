@@ -346,8 +346,7 @@ class TimetableViewModel(
 
     private fun doRefresh(
         id: Long,
-        ownerConfirmed: Boolean = false,
-        contentConfirmed: Boolean = false
+        confirmation: TimetableSyncConfirmationRequest? = null
     ) {
         viewModelScope.launch {
             _syncState.value = TimetableSyncState.REFRESHING
@@ -360,7 +359,7 @@ class TimetableViewModel(
             val sessions = runCatching { withContext(Dispatchers.IO) { remote.probeSessions(school) } }.getOrDefault(emptyList())
             runCatching {
                 withContext(Dispatchers.IO) {
-                    refreshUseCase(id, ownerConfirmed, contentConfirmed)
+                    refreshUseCase(id, confirmation = confirmation)
                 }
             }
                 .onSuccess { warnings ->
@@ -396,8 +395,7 @@ class TimetableViewModel(
         _pendingTimetableConfirm.value = null
         doRefresh(
             request.timetableId,
-            ownerConfirmed = request.ownerRequired,
-            contentConfirmed = request.contentRequired
+            confirmation = request
         )
     }
 

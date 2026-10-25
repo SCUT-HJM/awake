@@ -4,8 +4,41 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 class SessionCookieStoreTest {
+    private fun SessionCookieStore.seedSession(mode: ScutAccessMode) {
+        put("jw.example.com", "/jwglxt", "JSESSIONID", "fixture", accessMode = mode)
+        configureSession("https://jw.example.com/".toHttpUrl(), mode)
+    }
+
+    @Test
+    fun sameAccountKeepsBothEntrancesButDifferentAccountClearsOldSession() {
+        val store = SessionCookieStore()
+        store.seedSession(ScutAccessMode.DIRECT)
+        store.bindStudentId(ScutAccessMode.DIRECT, "20****56")
+        store.seedSession(ScutAccessMode.WEB_VPN)
+        store.bindStudentId(ScutAccessMode.WEB_VPN, "20****56")
+        assertEquals(listOf(ScutAccessMode.DIRECT, ScutAccessMode.WEB_VPN), store.availableAccessModes())
+
+        store.bindStudentId(ScutAccessMode.WEB_VPN, "20****78")
+        assertEquals(listOf(ScutAccessMode.WEB_VPN), store.availableAccessModes())
+        assertEquals("20****78", store.requestSession("jw.example.com", "/jwglxt", ScutAccessMode.WEB_VPN).second)
+    }
+
+    @Test
+    fun unknownAccountCannotReuseOtherEntranceAndClearingRemovesIdentity() {
+        val store = SessionCookieStore()
+        store.seedSession(ScutAccessMode.DIRECT)
+        store.bindStudentId(ScutAccessMode.DIRECT, "20****56")
+        store.seedSession(ScutAccessMode.WEB_VPN)
+        store.bindStudentId(ScutAccessMode.WEB_VPN, null)
+        assertTrue(store.isEmpty(ScutAccessMode.DIRECT))
+        assertEquals(null, store.requestSession("jw.example.com", "/jwglxt", ScutAccessMode.DIRECT).second)
+        store.clearMemory()
+        assertTrue(store.availableAccessModes().isEmpty())
+    }
+
     @Test
     fun matchesDomainAndPath() {
         val store = SessionCookieStore()

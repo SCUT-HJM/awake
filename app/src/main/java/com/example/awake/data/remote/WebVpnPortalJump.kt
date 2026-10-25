@@ -75,7 +75,7 @@ object WebVpnPortalJump {
         return TARGET_KEYWORDS
             .asSequence()
             .flatMap { keyword ->
-                normalized.filter { it.text.contains(keyword) }.map { keyword to it }
+                normalized.filter { it.text.replace(" ", "").contains(keyword) }.map { keyword to it }
             }
             .minWithOrNull(
                 compareBy<Pair<String, LinkHit>> { (keyword, _) -> TARGET_KEYWORDS.indexOf(keyword) }

@@ -46,7 +46,6 @@ abstract class AppDatabase : RoomDatabase() {
                         id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
                         profileId INTEGER NOT NULL,
                         schoolCode TEXT NOT NULL,
-                        campusCode TEXT NOT NULL DEFAULT '' ,
                         xnm INTEGER NOT NULL,
                         xqm TEXT NOT NULL,
                         label TEXT NOT NULL,
@@ -496,9 +495,16 @@ abstract class AppDatabase : RoomDatabase() {
         /** v10：课表记录校区，用于暨大本部/番禺匹配不同的上课时间 scope。 */
         val MIGRATION_9_10 = object : Migration(9, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL(
-                    "ALTER TABLE timetables ADD COLUMN campusCode TEXT NOT NULL DEFAULT ''"
-                )
+                // 部分旧版的 v2→v3 迁移曾提前创建校区字段，兼容这些已存在的数据库。
+                val hasCampusCode = db.query("PRAGMA table_info(timetables)").use { cursor ->
+                    val nameIndex = cursor.getColumnIndexOrThrow("name")
+                    var found = false
+                    while (cursor.moveToNext()) if (cursor.getString(nameIndex) == "campusCode") found = true
+                    found
+                }
+                if (!hasCampusCode) {
+                    db.execSQL("ALTER TABLE timetables ADD COLUMN campusCode TEXT NOT NULL DEFAULT ''")
+                }
                 // 旧的番禺导入没有持久化校区，这里按其“10 节 + 缺 5/9”的配置推断；其余暨大课表归为本部。
                 db.execSQL(
                     """

@@ -44,6 +44,15 @@ class ScutJwClientTest {
     }
 
     @Test
+    fun scheduleCarriesIdentityOfTheSessionActuallyUsed() {
+        cookies.bindStudentId(ScutAccessMode.DIRECT, "20****56")
+        server.enqueue(MockResponse().setBody("""{"kbList":[]}"""))
+        val payload = client().fetchSchedule(2026, "3")
+        assertEquals("20****56", payload.loginStudentIdMasked)
+        assertEquals(null, payload.student)
+    }
+
+    @Test
     fun redirectMeansSessionExpired() {
         server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "/cas/login"))
         assertKind(ScutHttpException.Kind.SESSION_EXPIRED) { client().fetchSchedule(2026, "3") }

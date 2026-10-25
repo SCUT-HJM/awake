@@ -392,21 +392,21 @@ fun TermImportScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (request.ownerRequired) {
                         Text(
-                            "这是旧版导入的课表，还没有记录属主。教务返回的账号是" +
+                            "这是旧版导入的课表，还没有记录属主。当前登录账号是" +
                                 "${accountText.ifBlank { "未知账号" }}。请确认它就是这份课表的主人。"
                         )
                     }
                     if (request.contentRequired) {
                         Text(
                             if (request.ownerRequired) {
-                                "同时发现课表内容和教务端不一致，可能包含手动修改；确认后只替换教务同步课程，手动课程会保留。"
+                                "同时发现新拉取的教务课程与现有教务课程内容不一致。请核对后确认更新，实验课和手动课程会保留。"
                             } else {
-                                "发现课表内容和教务端不一致，可能包含手动修改。确认后只替换教务同步课程，手动课程会保留。"
+                                "新拉取的教务课程与现有教务课程内容不一致。请核对后确认更新，实验课和手动课程会保留。"
                             }
                         )
                     }
                     Text(
-                        "取消不会更新课表。确认一次后，只要本地和教务内容都没有变化，就不会再询问。",
+                        "取消不会更新课表。仅新增实验课或手动课程不会触发内容确认。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

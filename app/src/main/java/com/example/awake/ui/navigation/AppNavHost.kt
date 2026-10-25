@@ -20,6 +20,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.awake.AppContainer
 import com.example.awake.domain.usecase.ImportTimetableUseCase
+import com.example.awake.domain.usecase.LabSessionUseCase
 import com.example.awake.domain.usecase.LoginUseCase
 import com.example.awake.domain.usecase.ObserveTimetableUseCase
 import com.example.awake.domain.usecase.RefreshTimetableUseCase
@@ -38,6 +39,9 @@ import com.example.awake.ui.timetable.CourseDetailViewModelFactory
 import com.example.awake.ui.timetable.CourseEditorScreen
 import com.example.awake.ui.timetable.CourseEditorViewModel
 import com.example.awake.ui.timetable.CourseEditorViewModelFactory
+import com.example.awake.ui.timetable.LabSessionEditorScreen
+import com.example.awake.ui.timetable.LabSessionEditorViewModel
+import com.example.awake.ui.timetable.LabSessionEditorViewModelFactory
 import com.example.awake.ui.timetable.TimetableScreen
 import com.example.awake.ui.timetable.TimetableViewModel
 import com.example.awake.ui.timetable.TimetableViewModelFactory
@@ -190,6 +194,9 @@ fun AppNavHost(
                 },
                 onAddSection = { timetableId, masterId ->
                     navController.navigate(Routes.courseEditor(timetableId, 1, 1, masterId = masterId))
+                },
+                onAddLab = { courseId ->
+                    navController.navigate(Routes.labEditor(courseId))
                 }
             )
         }
@@ -224,6 +231,28 @@ fun AppNavHost(
                 viewModel = vm,
                 onBack = navController::navigateUp,
                 onDone = { navController.popBackStack(Routes.TIMETABLE, false) }
+            )
+        }
+        composable(
+            Routes.LAB_EDITOR,
+            arguments = listOf(navArgument("courseId") { type = NavType.LongType })
+        ) { entry ->
+            val courseId = entry.arguments?.getLong("courseId") ?: return@composable
+            val vm: LabSessionEditorViewModel = viewModel(
+                factory = LabSessionEditorViewModelFactory(
+                    container.localRepository,
+                    LabSessionUseCase(container.localRepository, container.reminderCoordinator),
+                    courseId
+                )
+            )
+            LabSessionEditorScreen(
+                viewModel = vm,
+                onBack = navController::navigateUp,
+                onDone = { timetableId, week ->
+                    // 回到课表并切到实验课所在周，避免用户四处找刚加的课。
+                    timetableVm.openTimetableWeek(timetableId, week)
+                    navController.popBackStack(Routes.TIMETABLE, false)
+                }
             )
         }
     }

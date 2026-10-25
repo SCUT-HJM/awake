@@ -219,7 +219,7 @@ class ScutJwClient(
     ): ScutSchedulePayload {
         val requestBaseUrl = cookieStore.configuredBaseUrl(baseUrl, accessMode)
         val apiPath = requestBaseUrl.encodedPath.trimEnd('/') + "/jwglxt/kbcx/xskbcx_cxXsKb.html"
-        val cookieHeader = cookieStore.cookieHeaderFor(requestBaseUrl.host, apiPath, accessMode)
+        val (cookieHeader, loginStudentIdMasked) = cookieStore.requestSession(requestBaseUrl.host, apiPath, accessMode)
         Log.d(TAG, "schedule request mode=$accessMode host=${requestBaseUrl.host} path=$apiPath " +
             "cookieNames=${cookieNames(cookieHeader)} cookieCount=${cookieCount(cookieHeader)}")
         if (cookieHeader.isBlank()) {
@@ -272,7 +272,7 @@ class ScutJwClient(
                     BodyKind.JSON -> Unit
                 }
                 return try {
-                    ScutSchedulePayload.fromJson(text)
+                    ScutSchedulePayload.fromJson(text).copy(loginStudentIdMasked = loginStudentIdMasked)
                 } catch (error: Exception) {
                     throw ScutHttpException(ScutHttpException.Kind.INVALID_RESPONSE, "教务系统返回格式无法识别", error)
                 }

@@ -44,7 +44,7 @@ class TimetableStage4Test {
         database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        local = LocalTimetableRepository(database)
+        local = LocalTimetableRepository(database) { "20****56" }
         server = MockWebServer()
         server.start()
     }
@@ -94,19 +94,32 @@ class TimetableStage4Test {
         )
         val oldSection = CourseSectionEntity(
             courseId = 0, source = "SCUT_KB", remoteKey = "old",
-            dayOfWeek = 1, startPeriod = 1, endPeriod = 2
+            dayOfWeek = 1, startPeriod = 1, endPeriod = 2, rawWeekText = "1"
         )
-        local.replaceRemoteCourses(timetable, listOf(oldMaster), listOf(oldSection), listOf(CourseWeekEntity(0, 1)))
+        local.replaceRemoteCourses(
+            timetable = timetable,
+            courses = listOf(oldMaster),
+            sections = listOf(oldSection),
+            weeks = listOf(CourseWeekEntity(0, 1)),
+            remoteStudentId = "2023123456",
+            remoteStudentName = "测试同学",
+            ownerConfirmed = true,
+            contentConfirmed = true
+        )
         val original = local.observeCourses(timetable.id, 1).first().single()
 
         val duplicateA = oldSection.copy(id = 0, remoteKey = "duplicate")
         val duplicateB = oldSection.copy(id = 0, remoteKey = "duplicate")
         runCatching {
             local.replaceRemoteCourses(
-                timetable,
-                listOf(oldMaster.copy(id = 0, remoteKey = "m-duplicate", name = "新课程")),
-                listOf(duplicateA, duplicateB),
-                listOf(CourseWeekEntity(0, 1), CourseWeekEntity(1, 1))
+                timetable = timetable,
+                courses = listOf(oldMaster.copy(id = 0, remoteKey = "m-duplicate", name = "新课程")),
+                sections = listOf(duplicateA, duplicateB),
+                weeks = listOf(CourseWeekEntity(0, 1), CourseWeekEntity(1, 1)),
+                remoteStudentId = "2023123456",
+                remoteStudentName = "测试同学",
+                ownerConfirmed = true,
+                contentConfirmed = true
             )
         }.onSuccess { error("重复时段键应触发事务失败") }
 

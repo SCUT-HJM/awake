@@ -28,14 +28,16 @@ class SchoolScheduleRouter(
         timetableId: Long,
         selectedRemoteKeys: Set<String>? = null,
         ownerConfirmed: Boolean = false,
-        contentConfirmed: Boolean = false
+        contentConfirmed: Boolean = false,
+        confirmation: TimetableSyncConfirmationRequest? = null
     ): List<ParseWarning> {
         val school = local.getTimetable(timetableId).schoolCode
         return provider(school).import(
             timetableId,
             selectedRemoteKeys,
             ownerConfirmed,
-            contentConfirmed
+            contentConfirmed,
+            confirmation
         )
     }
 

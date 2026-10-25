@@ -21,6 +21,8 @@ import com.example.awake.data.remote.JnuJwClient
 import com.example.awake.data.remote.JnuSessionStore
 import com.example.awake.data.remote.JnuWebApiBridge
 import com.example.awake.data.remote.JnuWebViewCoordinator
+import com.example.awake.data.remote.LoginStudentIdCapture
+import com.example.awake.data.remote.LoginStudentIdStore
 import com.example.awake.data.repository.JnuScheduleRepository
 import com.example.awake.data.repository.SchoolScheduleRouter
 import com.example.awake.data.repository.LocalTimetableRepository
@@ -87,9 +89,15 @@ class AppContainer(context: android.content.Context) {
         .build()
     val cookieStore = SessionCookieStore()
     val academicTermsCache = AcademicTermsCache()
-    val casCoordinator = CasWebViewCoordinator(cookieStore)
+    private val loginStudentIds = LoginStudentIdStore(appContext)
+    val casCoordinator = CasWebViewCoordinator(
+        cookieStore,
+        LoginStudentIdCapture(loginStudentIds, "SCUT") { host ->
+            host == "scut.edu.cn" || host.endsWith(".scut.edu.cn")
+        }
+    )
     val authRepository = ScutAuthRepository(cookieStore, casCoordinator)
-    val localRepository = LocalTimetableRepository(database)
+    val localRepository = LocalTimetableRepository(database, loginStudentIds::get)
     val reminderSettingsStore = ReminderSettingsStore(context)
     val timetableDisplaySettingsStore = TimetableDisplaySettingsStore(context)
     val timetableSelectionStore = TimetableSelectionStore(context)
@@ -118,7 +126,13 @@ class AppContainer(context: android.content.Context) {
     val jnuSessionStore = JnuSessionStore()
     val jnuWebApi = JnuWebApiBridge(appContext)
     val jnuClient = JnuJwClient(jnuSessionStore, webApi = jnuWebApi)
-    val jnuCoordinator = JnuWebViewCoordinator(jnuSessionStore, jnuWebApi)
+    val jnuCoordinator = JnuWebViewCoordinator(
+        jnuSessionStore,
+        jnuWebApi,
+        LoginStudentIdCapture(loginStudentIds, "JNU") { host ->
+            host == "jnu.edu.cn" || host.endsWith(".jnu.edu.cn")
+        }
+    )
     val jnuAuthRepository = JnuAuthRepository(jnuCoordinator, jnuSessionStore)
     val jnuRepository = JnuScheduleRepository(
         localRepository,

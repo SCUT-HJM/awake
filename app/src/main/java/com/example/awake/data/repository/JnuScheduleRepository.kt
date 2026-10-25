@@ -52,7 +52,8 @@ class JnuScheduleRepository(
         timetableId: Long,
         selectedRemoteKeys: Set<String>?,
         ownerConfirmed: Boolean,
-        contentConfirmed: Boolean
+        contentConfirmed: Boolean,
+        confirmation: TimetableSyncConfirmationRequest?
     ): List<ParseWarning> {
         val lock = importLocks.getOrPut(timetableId) { Mutex() }
         return lock.withLock {
@@ -74,11 +75,10 @@ class JnuScheduleRepository(
                 remoteStudentId = mapped.studentId,
                 remoteStudentName = mapped.studentName,
                 ownerConfirmed = ownerConfirmed,
-                contentConfirmed = contentConfirmed
+                contentConfirmed = contentConfirmed,
+                confirmation = confirmation
             )
-            if (mapped.studentId != null || mapped.studentName != null) {
-                local.saveLoggedInProfile(mapped.studentName, mapped.studentId, SchoolCode.JNU.code)
-            }
+            local.saveLoggedInProfile(mapped.studentName, mapped.studentId, SchoolCode.JNU.code)
             mapped.warnings
         }
     }

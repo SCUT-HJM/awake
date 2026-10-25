@@ -26,7 +26,8 @@ class SessionCookieStore {
     private data class SessionState(
         val cookies: MutableList<StoredCookie> = mutableListOf(),
         var requestBaseUrl: HttpUrl? = null,
-        var authenticated: Boolean = false
+        var authenticated: Boolean = false,
+        var studentIdMasked: String? = null
     )
 
     private val sessions = ScutAccessMode.values().associateWith { SessionState() }.toMutableMap()
@@ -135,6 +136,7 @@ class SessionCookieStore {
             session.cookies.clear()
             session.requestBaseUrl = null
             session.authenticated = false
+            session.studentIdMasked = null
         }
     }
 
@@ -145,7 +147,24 @@ class SessionCookieStore {
         session.cookies.clear()
         session.requestBaseUrl = null
         session.authenticated = false
+        session.studentIdMasked = null
     }
+
+    /** 同一账号保留两个入口；切换账号或无法识别账号时丢弃另一入口的旧会话。 */
+    @Synchronized
+    fun bindStudentId(accessMode: ScutAccessMode, studentIdMasked: String?) {
+        state(accessMode).studentIdMasked = studentIdMasked
+        ScutAccessMode.values().filter { it != accessMode }.forEach { other ->
+            if (studentIdMasked == null || state(other).studentIdMasked != studentIdMasked) {
+                clearSession(other)
+            }
+        }
+    }
+
+    /** 将请求 Cookie 与账号一起取快照，避免登录切换后把旧响应绑定到新账号。 */
+    @Synchronized
+    fun requestSession(host: String, path: String, accessMode: ScutAccessMode): Pair<String, String?> =
+        cookieHeaderFor(host, path, accessMode) to state(accessMode).studentIdMasked
 
     fun clear() {
         clearMemory()
@@ -209,7 +228,10 @@ class SessionCookieStore {
         requestPath == cookiePath || requestPath.startsWith(cookiePath.trimEnd('/') + "/")
 }
 
-class CasWebViewCoordinator(private val cookieStore: SessionCookieStore) {
+class CasWebViewCoordinator(
+    private val cookieStore: SessionCookieStore,
+    private val studentIdCapture: LoginStudentIdCapture? = null
+) {
     companion object {
         private const val TAG = "AwakeWebView"
         const val CAS_HOST = "sso.scut.edu.cn"
@@ -278,6 +300,7 @@ class CasWebViewCoordinator(private val cookieStore: SessionCookieStore) {
         onAuthenticated: () -> Unit = {}
     ) {
         webView.stopLoading()
+        studentIdCapture?.attach(webView)
         Log.d(TAG, "attach accessMode=$accessMode entry=${accessMode.entryUrl}")
         var readyReported = false
         var failureReported = false
@@ -524,6 +547,7 @@ class CasWebViewCoordinator(private val cookieStore: SessionCookieStore) {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                studentIdCapture?.onPageFinished(view, url)
                 Log.d(TAG, "page finished title=${safeConsoleMessage(view.title.orEmpty())} ${safeLocation(url)}")
                 if (!readyReported && isAllowed(url, accessMode)) {
                     readyReported = true
@@ -545,14 +569,14 @@ class CasWebViewCoordinator(private val cookieStore: SessionCookieStore) {
                             academicTermsReported = true
                             onAcademicTerms(years)
                             manager.removeAllCookies(null)
-                            onAuthenticated()
+                            completeAuthentication(view, accessMode, onAuthenticated)
                         },
                         onFailure = { reason ->
                             if (academicTermsReported) return@readAcademicTermsFromDom
                             academicTermsReported = true
                             onAcademicTermsFailure(reason)
                             manager.removeAllCookies(null)
-                            onAuthenticated()
+                            completeAuthentication(view, accessMode, onAuthenticated)
                         }
                     )
                 }
@@ -583,8 +607,8 @@ class CasWebViewCoordinator(private val cookieStore: SessionCookieStore) {
     }
 
     /**
-     * 自动检测未触发时的备用检查。这里不读取账号、密码、验证码或页面内容，
-     * 只校验当前官方教务页面和会话 Cookie。
+     * 自动检测未触发时的备用检查。校验官方教务页面和会话 Cookie，
+     * 成功后提交登录页采集的脱敏学号。
      */
     fun confirmCurrentPage(
         webView: WebView,
@@ -652,7 +676,15 @@ class CasWebViewCoordinator(private val cookieStore: SessionCookieStore) {
             "requestPrefix=${baseUrl.encodedPath}")
         // 认证结果已复制到进程内 Store，清理 WebView Cookie，避免会话持久化。
         manager.removeAllCookies(null)
-        onAuthenticated()
+        completeAuthentication(webView, accessMode, onAuthenticated)
+    }
+
+    private fun completeAuthentication(view: WebView, accessMode: ScutAccessMode, onAuthenticated: () -> Unit) {
+        val capture = studentIdCapture ?: return onAuthenticated()
+        capture.complete(view) {
+            cookieStore.bindStudentId(accessMode, capture.authenticatedStudentIdMasked)
+            onAuthenticated()
+        }
     }
 
     private fun isAuthenticatedJwPage(
@@ -862,11 +894,15 @@ class CasWebViewCoordinator(private val cookieStore: SessionCookieStore) {
     }.getOrDefault(false)
 
     fun cancel(webView: WebView) {
+        studentIdCapture?.cancel(webView)
         webView.stopLoading()
         CookieManager.getInstance().removeAllCookies(null)
     }
 
-    fun clear() = cookieStore.clear()
+    fun clear() {
+        studentIdCapture?.clear()
+        cookieStore.clear()
+    }
 }
 
 

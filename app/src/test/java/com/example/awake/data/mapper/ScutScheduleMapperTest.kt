@@ -22,7 +22,7 @@ class ScutScheduleMapperTest {
         assertEquals(4, mapped.weeks.size)
         // courseId/sectionId 在映射阶段是列表下标，插入事务内才重映射为真实 ID。
         assertEquals(0L, mapped.sections.single().courseId)
-        assertEquals(0L, mapped.weeks.single().sectionId)
+        assertTrue(mapped.weeks.all { it.sectionId == 0L })
         assertEquals("李老师", mapped.sections.single().teacher)
         assertTrue(mapped.warnings.isEmpty())
     }

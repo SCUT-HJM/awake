@@ -3,6 +3,7 @@ package com.example.awake.domain.usecase
 import com.example.awake.data.local.TimetableEntity
 import com.example.awake.data.repository.LocalTimetableRepository
 import com.example.awake.data.repository.SchoolScheduleRouter
+import com.example.awake.data.repository.TimetableSyncConfirmationRequest
 import com.example.awake.domain.model.ParseWarning
 
  data class ImportTimetableResult(
@@ -39,7 +40,8 @@ class ImportTimetableUseCase(
         school: com.example.awake.domain.model.SchoolCode = com.example.awake.domain.model.SchoolCode.SCUT,
         campusCode: String = "",
         ownerConfirmed: Boolean = false,
-        contentConfirmed: Boolean = false
+        contentConfirmed: Boolean = false,
+        confirmation: TimetableSyncConfirmationRequest? = null
     ): ImportTimetableResult {
         require(xnm > 0) { "学年起始年无效" }
         require(xqm.isNotBlank()) { "学期码不能为空" }
@@ -73,7 +75,8 @@ class ImportTimetableUseCase(
                 selectedRemoteKeys,
                 // 新建课表本来就是用户刚发起的导入；属主/内容确认只用于覆盖已有课表。
                 ownerConfirmed = ownerConfirmed || createdForThisImport,
-                contentConfirmed = contentConfirmed || createdForThisImport
+                contentConfirmed = contentConfirmed || createdForThisImport,
+                confirmation = confirmation
             )
             ImportTimetableResult(timetable, warnings)
         } catch (error: Throwable) {

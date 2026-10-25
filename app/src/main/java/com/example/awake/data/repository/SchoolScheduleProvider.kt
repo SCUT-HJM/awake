@@ -18,6 +18,7 @@ interface SchoolScheduleProvider {
         timetableId: Long,
         selectedRemoteKeys: Set<String>? = null,
         ownerConfirmed: Boolean = false,
-        contentConfirmed: Boolean = false
+        contentConfirmed: Boolean = false,
+        confirmation: TimetableSyncConfirmationRequest? = null
     ): List<ParseWarning>
 }

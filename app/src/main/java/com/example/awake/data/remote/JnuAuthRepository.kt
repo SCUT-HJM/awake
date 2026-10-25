@@ -16,7 +16,8 @@ import org.json.JSONArray
  */
 class JnuWebViewCoordinator(
     private val sessionStore: JnuSessionStore,
-    private val webApi: JnuWebApiBridge? = null
+    private val webApi: JnuWebApiBridge? = null,
+    private val studentIdCapture: LoginStudentIdCapture? = null
 ) {
     private var authenticatedCallback: (() -> Unit)? = null
     private var scheduleNavigationStarted = false
@@ -35,6 +36,7 @@ class JnuWebViewCoordinator(
         homeScanAttempt = 0
         homeScanGeneration = 0
         authenticatedNotified = false
+        studentIdCapture?.attach(webView)
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         webView.webViewClient = object : WebViewClient() {
@@ -58,6 +60,7 @@ class JnuWebViewCoordinator(
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                studentIdCapture?.onPageFinished(view, url)
                 when {
                     isSchedulePage(url) -> {
                         checkUrl(view, url, onStatus)
@@ -131,12 +134,14 @@ class JnuWebViewCoordinator(
     )
 
     fun cancel(webView: WebView) {
+        studentIdCapture?.cancel(webView)
         authenticatedCallback = null
         webView.stopLoading()
     }
 
     /** 仅清空暨大会话（内存和系统 Cookie），不影响华工的已保存会话。 */
     fun clear() {
+        studentIdCapture?.clear()
         authenticatedNotified = false
         val manager = CookieManager.getInstance()
         manager.setAcceptCookie(true)
@@ -198,7 +203,7 @@ class JnuWebViewCoordinator(
                     Log.i(TAG, "jnu schedule session captured")
                     if (!authenticatedNotified) {
                         authenticatedNotified = true
-                        onAuthenticated()
+                        studentIdCapture?.complete(webView, onAuthenticated) ?: onAuthenticated()
                     }
                     true
                 } else {

@@ -24,7 +24,15 @@ class AppDatabaseMigrationTest {
             AppDatabase.LEGACY_MIGRATION_2_3,
             AppDatabase.MIGRATION_3_4,
             AppDatabase.MIGRATION_4_5,
-            AppDatabase.MIGRATION_5_6
+            AppDatabase.MIGRATION_5_6,
+            AppDatabase.MIGRATION_6_7,
+            AppDatabase.MIGRATION_7_8,
+            AppDatabase.MIGRATION_8_9,
+            AppDatabase.MIGRATION_9_10,
+            AppDatabase.MIGRATION_10_11,
+            AppDatabase.MIGRATION_11_12,
+            AppDatabase.MIGRATION_12_13,
+            AppDatabase.MIGRATION_13_14
         )
     }
 
@@ -157,6 +165,29 @@ class AppDatabaseMigrationTest {
             assertEquals(2, scalar(db, "SELECT COUNT(*) FROM course_weeks WHERE weekNumber = 2"))
             assertEquals(1, scalar(db, "SELECT COUNT(*) FROM course_weeks WHERE weekNumber = 4"))
             assertEquals(3, scalar(db, "SELECT COUNT(*) FROM course_weeks"))
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun migrateDatabaseWithEarlyCampusColumnKeepsItsExistingValue() {
+        helper.createDatabase(DATABASE_NAME, 4).use { db ->
+            db.execSQL("ALTER TABLE timetables ADD COLUMN campusCode TEXT NOT NULL DEFAULT ''")
+            db.execSQL("INSERT INTO profiles(id, schoolCode) VALUES(1, 'JNU')")
+            db.execSQL("""
+                INSERT INTO timetables(id, profileId, schoolCode, campusCode, xnm, xqm, label, totalWeeks)
+                VALUES(1, 1, 'JNU', 'PANYU', 2026, '3', '旧版课表', 20)
+            """.trimIndent())
+        }
+        val database = Room.databaseBuilder(context, AppDatabase::class.java, DATABASE_NAME)
+            .addMigrations(*ALL_MIGRATIONS)
+            .build()
+        try {
+            database.openHelper.writableDatabase.query("SELECT campusCode FROM timetables WHERE id = 1").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("PANYU", cursor.getString(0))
+            }
         } finally {
             database.close()
         }

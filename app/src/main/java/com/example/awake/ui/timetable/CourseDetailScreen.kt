@@ -9,15 +9,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -52,7 +55,8 @@ fun CourseDetailScreen(
     viewModel: CourseDetailViewModel,
     onBack: () -> Unit,
     onEditSection: (sectionId: Long) -> Unit = {},
-    onAddSection: (timetableId: Long, masterId: Long) -> Unit = { _, _ -> }
+    onAddSection: (timetableId: Long, masterId: Long) -> Unit = { _, _ -> },
+    onAddLab: (courseId: Long) -> Unit = {}
 ) {
     val original by viewModel.course.collectAsStateWithLifecycle()
     val sections by viewModel.sections.collectAsStateWithLifecycle()
@@ -219,6 +223,15 @@ fun CourseDetailScreen(
                 onClick = { onAddSection(current.timetableId, current.id) },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("添加时段") }
+            // 实验课是独立课程记录：以本课程为模板，按日期临时安排，教务同步不会清掉它。
+            OutlinedButton(
+                onClick = { onAddLab(current.id) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Science, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("添加实验课")
+            }
             androidx.compose.material3.Button(
                 onClick = { viewModel.deleteMaster(onBack) },
                 modifier = Modifier.fillMaxWidth()

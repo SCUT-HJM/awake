@@ -32,7 +32,7 @@ class ReminderSchedulerTest {
         )
 
         requireNotNull(reminder)
-        assertEquals(3L, reminder.sectionId)
+        assertEquals(slot.sectionId, reminder.sectionId)
         assertEquals(LocalTime.of(8, 45), reminder.triggerAt.toLocalTime())
         assertEquals(15, reminder.minutesBefore)
         assertEquals(1L, reminder.timetableId)

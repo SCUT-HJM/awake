@@ -16,11 +16,13 @@ import com.example.awake.domain.model.CourseIdentity
 import com.example.awake.domain.model.SchoolCode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import java.security.MessageDigest
 
 private val TIME_PATTERN = Regex("(?:[01]\\d|2[0-3]):[0-5]\\d")
 
-class LocalTimetableRepository(private val db: AppDatabase) {
+class LocalTimetableRepository(
+    private val db: AppDatabase,
+    private val loggedInStudentId: (String) -> String? = { null }
+) {
     val activeProfile = db.profileDao().observeActive().map { it?.toDomain() }
 
     suspend fun ensureProfile(): ProfileEntity = db.profileDao().getActive() ?: ProfileEntity(
@@ -36,7 +38,9 @@ class LocalTimetableRepository(private val db: AppDatabase) {
         val profile = (existing ?: ProfileEntity()).copy(
             schoolCode = schoolCode,
             displayName = displayName ?: existing?.displayName,
-            maskedStudentId = studentId?.maskStudentId() ?: existing?.maskedStudentId,
+            maskedStudentId = loggedInStudentId(schoolCode)
+                ?: studentId?.trim()?.takeIf { it.isNotEmpty() }?.maskStudentId()
+                ?: existing?.takeIf { it.schoolCode == schoolCode }?.maskedStudentId,
             lastLoginAt = System.currentTimeMillis()
         )
         val id = if (profile.id == 0L) db.profileDao().insert(profile) else {
@@ -154,20 +158,9 @@ class LocalTimetableRepository(private val db: AppDatabase) {
     private data class TimetableContentHashes(
         val local: String,
         val remote: String
-    )
-
-    private data class TimetableContentRow(
-        val source: String,
-        val remoteKey: String,
-        val name: String,
-        val teacher: String,
-        val room: String,
-        val dayOfWeek: Int,
-        val startPeriod: Int,
-        val endPeriod: Int,
-        val weeks: Set<Int>,
-        val locked: Boolean
-    )
+    ) {
+        val fingerprint: String get() = "$local:$remote"
+    }
 
     private suspend fun prepareRemoteSync(
         timetable: TimetableEntity,
@@ -178,10 +171,14 @@ class LocalTimetableRepository(private val db: AppDatabase) {
         remoteStudentId: String?,
         remoteStudentName: String?,
         ownerConfirmed: Boolean,
-        contentConfirmed: Boolean
+        contentConfirmed: Boolean,
+        confirmation: TimetableSyncConfirmationRequest?,
+        sessionStudentIdMasked: String?
     ): Pair<TimetableEntity, TimetableContentHashes> {
-        val maskedRemoteId = remoteStudentId?.trim()?.takeIf { it.isNotEmpty() }?.maskStudentId()
-            ?: error("教务响应缺少学号，无法确认课表属主")
+        // 属主优先使用成功登录时保存的学号；兼容尚未记录登录学号的旧会话。
+        val maskedRemoteId = sessionStudentIdMasked ?: loggedInStudentId(schoolCode)
+            ?: remoteStudentId?.trim()?.takeIf { it.isNotEmpty() }?.maskStudentId()
+            ?: error("未能获取当前登录学号，请重新登录后导入")
 
         val ownerBound = timetable.ownerSchoolCode.isNotBlank() &&
             timetable.ownerStudentIdMasked.isNotBlank()
@@ -200,27 +197,27 @@ class LocalTimetableRepository(private val db: AppDatabase) {
             local = localContentHash(timetable.id),
             remote = remoteContentHash(courses, sections, weeks)
         )
-        val hasStoredFingerprints = timetable.syncConfirmedLocalHash.isNotBlank() &&
-            timetable.syncConfirmedRemoteHash.isNotBlank()
-        val fingerprintsUnchanged = hasStoredFingerprints &&
-            timetable.syncConfirmedLocalHash == hashes.local &&
-            timetable.syncConfirmedRemoteHash == hashes.remote
-        val contentRequired = if (!isLegacyTimetable) {
-            false
-        } else if (hasStoredFingerprints) {
-            !fingerprintsUnchanged
-        } else {
-            hashes.local != hashes.remote
-        }
+        // 直接核对当前新旧教务课程。旧版保存的整表指纹可能包含实验课，不用于判断差异。
+        val contentRequired = isLegacyTimetable && hashes.local != hashes.remote
+        val sameOwner = confirmation?.let {
+            it.timetableId == timetable.id && it.ownerSchoolCode == schoolCode &&
+                it.ownerStudentIdMasked == maskedRemoteId
+        } == true
+        val ownerAccepted = ownerConfirmed || sameOwner
+        // 确认只针对用户刚核对的内容；重新拉取后发生变化时再次询问。
+        val contentAccepted = contentConfirmed ||
+            (sameOwner && confirmation?.contentFingerprint == hashes.fingerprint)
 
-        if ((ownerRequired && !ownerConfirmed) || (contentRequired && !contentConfirmed)) {
+        if ((ownerRequired && !ownerAccepted) || (contentRequired && !contentAccepted)) {
             throw TimetableSyncConfirmationRequired(
                 TimetableSyncConfirmationRequest(
                     timetableId = timetable.id,
-                    ownerRequired = ownerRequired && !ownerConfirmed,
-                    contentRequired = contentRequired && !contentConfirmed,
+                    ownerRequired = ownerRequired && !ownerAccepted,
+                    contentRequired = contentRequired && !contentAccepted,
                     ownerStudentIdMasked = maskedRemoteId,
-                    ownerStudentName = remoteStudentName
+                    ownerStudentName = remoteStudentName,
+                    ownerSchoolCode = schoolCode,
+                    contentFingerprint = hashes.fingerprint
                 )
             )
         }
@@ -271,6 +268,44 @@ class LocalTimetableRepository(private val db: AppDatabase) {
         }
         masterId
     }
+
+    /**
+     * 精确写入一个时段：只按 (source, remoteKey) 匹配既有时段，不启用 [insertManualCourse] 的
+     * “同星期 + 同节次”回退合并，避免同星期同节次但周次不同的时段互相覆盖（例如不同日期的实验课）。
+     * 需要整体原子时由调用方用 [inTransaction] 包住多次调用。返回时段 id。
+     */
+    suspend fun insertOrReplaceSectionExact(
+        course: CourseEntity,
+        section: CourseSectionEntity,
+        weeks: Set<Int>
+    ): Long = db.withTransaction {
+        val masterId = db.courseDao().findCourse(course.timetableId, course.source, course.remoteKey)?.id
+            ?: db.courseDao().insertCourse(course.copy(id = 0))
+        val existingSection = db.courseDao().findSection(masterId, section.source, section.remoteKey)
+        val sectionId = if (existingSection != null) {
+            db.courseDao().updateSection(section.copy(id = existingSection.id, courseId = masterId))
+            existingSection.id
+        } else {
+            db.courseDao().insertSection(section.copy(id = 0, courseId = masterId))
+        }
+        db.courseDao().deleteWeeks(sectionId)
+        if (weeks.isNotEmpty()) {
+            db.courseDao().insertWeeks(weeks.map { CourseWeekEntity(sectionId, it) })
+        }
+        sectionId
+    }
+
+    /** 在同一个数据库事务里执行多步写入；任一步抛错则整体回滚，允许嵌套调用。 */
+    suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction { block() }
+
+    /** 按课程身份键取主记录 id；不存在时返回 null。 */
+    suspend fun findMasterIdOrNull(timetableId: Long, source: String, remoteKey: String): Long? =
+        db.courseDao().findCourse(timetableId, source, remoteKey)?.id
+
+    suspend fun getSectionsFor(courseId: Long): List<CourseSectionEntity> = db.courseDao().getSections(courseId)
+
+    suspend fun getWeeksFor(sectionId: Long): Set<Int> =
+        db.courseDao().getWeeks(sectionId).mapTo(mutableSetOf()) { it.weekNumber }
 
     /** 编辑课程主记录（名称/教师/学分等）；周次与时间在时段层维护。 */
     suspend fun updateCourse(course: CourseEntity) = db.withTransaction {
@@ -331,7 +366,9 @@ class LocalTimetableRepository(private val db: AppDatabase) {
         remoteStudentId: String?,
         remoteStudentName: String?,
         ownerConfirmed: Boolean,
-        contentConfirmed: Boolean
+        contentConfirmed: Boolean,
+        confirmation: TimetableSyncConfirmationRequest? = null,
+        sessionStudentIdMasked: String? = null
     ) = db.withTransaction {
         // 所有学校的教务同步都统一绑定/校验属主，避免新增学校时漏掉账号检查。
         val (ownerBound, hashes) = prepareRemoteSync(
@@ -343,7 +380,9 @@ class LocalTimetableRepository(private val db: AppDatabase) {
             remoteStudentId = remoteStudentId,
             remoteStudentName = remoteStudentName,
             ownerConfirmed = ownerConfirmed,
-            contentConfirmed = contentConfirmed
+            contentConfirmed = contentConfirmed,
+            confirmation = confirmation,
+            sessionStudentIdMasked = sessionStudentIdMasked
         )
         // 用户在详情页改过颜色的课程（≠ 默认算法色），在整删重建后按 (source, remoteKey) 原样带回，
         // 避免自动刷新看起来“没有落库”。
@@ -369,7 +408,7 @@ class LocalTimetableRepository(private val db: AppDatabase) {
             sectionIds.getOrNull(week.sectionId.toInt())?.let { CourseWeekEntity(it, week.weekNumber) }
         }
         if (remapped.isNotEmpty()) db.courseDao().insertWeeks(remapped)
-        // 替换完成后再取本地指纹：下次刷新时它代表“用户确认过的最新课表”。
+        // 替换完成后记录最新教务课程快照，保留原有数据库字段兼容旧版。
         val confirmedLocalHash = localContentHash(timetable.id)
         db.timetableDao().update(
             ownerBound.copy(
@@ -382,11 +421,11 @@ class LocalTimetableRepository(private val db: AppDatabase) {
 
     private suspend fun localContentHash(timetableId: Long): String {
         val masters = db.courseDao().getAllMasters(timetableId).associateBy { it.id }
-        return hashContentRows(
+        return TimetableSyncContent.hash(
             db.courseDao().getAllSectionsRaw(timetableId).mapNotNull { section ->
                 val master = masters[section.courseId] ?: return@mapNotNull null
                 TimetableContentRow(
-                    source = section.source,
+                    source = master.source,
                     remoteKey = section.remoteKey,
                     name = master.name,
                     teacher = section.teacher.ifBlank { master.teacher },
@@ -409,11 +448,11 @@ class LocalTimetableRepository(private val db: AppDatabase) {
         val masterByIndex = courses.withIndex().associate { (index, course) -> index to course }
         val weeksBySectionIndex: Map<Long, List<Int>> =
             weeks.groupBy({ it.sectionId }, { it.weekNumber })
-        return hashContentRows(
+        return TimetableSyncContent.hash(
             sections.mapIndexedNotNull { index, section ->
                 val master = masterByIndex[section.courseId.toInt()] ?: return@mapIndexedNotNull null
                 TimetableContentRow(
-                    source = section.source,
+                    source = master.source,
                     remoteKey = section.remoteKey,
                     name = master.name,
                     teacher = section.teacher.ifBlank { master.teacher },
@@ -426,27 +465,6 @@ class LocalTimetableRepository(private val db: AppDatabase) {
                 )
             }
         )
-    }
-
-    private fun hashContentRows(rows: List<TimetableContentRow>): String {
-        if (rows.isEmpty()) return "empty"
-        val canonical = rows
-            .sortedWith(
-                compareBy(
-                    { it.source }, { it.name }, { it.remoteKey }, { it.dayOfWeek },
-                    { it.startPeriod }, { it.endPeriod }, { it.room }, { it.teacher }
-                )
-            )
-            .joinToString("\n") { row ->
-                listOf(
-                    row.source, row.remoteKey, row.name, row.teacher, row.room,
-                    row.dayOfWeek, row.startPeriod, row.endPeriod,
-                    row.weeks.sorted().joinToString(","), row.locked
-                ).joinToString("|")
-            }
-        return MessageDigest.getInstance("SHA-256")
-            .digest(canonical.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
     }
 
     // ---- JSON 分享导出 / 导入 ----

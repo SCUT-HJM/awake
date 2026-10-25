@@ -633,7 +633,8 @@ class TermImportViewModel(
     private fun runImportQueue(
         queue: List<ImportTermOption>,
         onDone: () -> Unit,
-        alreadyImported: Int = 0
+        alreadyImported: Int = 0,
+        confirmation: TimetableSyncConfirmationRequest? = null
     ) {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
@@ -703,7 +704,9 @@ class TermImportViewModel(
                                     term.courses.filter { it.selected }.map { it.remoteKey }.toSet(),
                                     overrideTargetId = if (policy == ExistingTimetablePolicy.OVERWRITE) pendingOverwriteTargetId else null,
                                     school = term.school,
-                                    campusCode = jnuCampus?.name ?: ""
+                                    campusCode = jnuCampus?.name ?: "",
+                                    // 只恢复当前等待核对的学期，后续学期仍需各自检查。
+                                    confirmation = confirmation.takeIf { term.key == queue.first().key }
                                 ).timetable.also { importedResult ->
                                     // 导入过程中仓库可能已绑定属主并写入同步指纹；
                                     // 必须基于落库后的最新实体更新展示元数据。
@@ -776,7 +779,12 @@ class TermImportViewModel(
         val state = _uiState.value
         if (state.busy || state.pendingSyncConfirmation == null || state.pendingTerms.isEmpty()) return
         _uiState.value = state.copy(pendingSyncConfirmation = null)
-        runImportQueue(state.pendingTerms, onDone = onDone, alreadyImported = state.importedCount)
+        runImportQueue(
+            state.pendingTerms,
+            onDone = onDone,
+            alreadyImported = state.importedCount,
+            confirmation = state.pendingSyncConfirmation
+        )
     }
 
     fun cancelSyncConfirmation() {

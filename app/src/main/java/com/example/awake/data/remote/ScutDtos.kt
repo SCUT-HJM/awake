@@ -25,7 +25,12 @@ data class ScutCourseDto(
         source, name, teacher, room, day, periods, weeks, className
     )
 }
-data class ScutSchedulePayload(val student: ScutStudentDto?, val courses: List<ScutCourseDto>) {
+data class ScutSchedulePayload(
+    val student: ScutStudentDto?,
+    val courses: List<ScutCourseDto>,
+    /** 来自本次请求实际使用的登录会话，不依赖教务响应的个人信息字段。 */
+    val loginStudentIdMasked: String? = null
+) {
     companion object {
         fun fromJson(raw: String): ScutSchedulePayload {
             val root = JSONObject(raw)

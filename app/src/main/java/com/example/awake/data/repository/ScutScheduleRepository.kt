@@ -39,7 +39,8 @@ class ScutScheduleRepository(
         timetableId: Long,
         selectedRemoteKeys: Set<String>?,
         ownerConfirmed: Boolean,
-        contentConfirmed: Boolean
+        contentConfirmed: Boolean,
+        confirmation: TimetableSyncConfirmationRequest?
     ): List<ParseWarning> {
         val lock = importLocks.getOrPut(timetableId) { Mutex() }
         return lock.withLock {
@@ -61,11 +62,11 @@ class ScutScheduleRepository(
                 remoteStudentId = mapped.studentId,
                 remoteStudentName = mapped.studentName,
                 ownerConfirmed = ownerConfirmed,
-                contentConfirmed = contentConfirmed
+                contentConfirmed = contentConfirmed,
+                confirmation = confirmation,
+                sessionStudentIdMasked = payload.loginStudentIdMasked
             )
-            if (mapped.studentId != null || mapped.studentName != null) {
-                local.saveLoggedInProfile(mapped.studentName, mapped.studentId)
-            }
+            local.saveLoggedInProfile(mapped.studentName, mapped.studentId)
             mapped.warnings
         }
     }
