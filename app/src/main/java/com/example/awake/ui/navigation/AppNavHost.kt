@@ -1,17 +1,11 @@
 package com.example.awake.ui.navigation
 
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -21,6 +15,7 @@ import androidx.navigation.navArgument
 import com.example.awake.AppContainer
 import com.example.awake.domain.usecase.ImportTimetableUseCase
 import com.example.awake.domain.usecase.LabSessionUseCase
+import com.example.awake.domain.usecase.SessionKind
 import com.example.awake.domain.usecase.LoginUseCase
 import com.example.awake.domain.usecase.ObserveTimetableUseCase
 import com.example.awake.domain.usecase.RefreshTimetableUseCase
@@ -33,6 +28,7 @@ import com.example.awake.ui.importterm.TermImportViewModel
 import com.example.awake.ui.importterm.TermImportViewModelFactory
 import com.example.awake.ui.school.SchoolPickerScreen
 import com.example.awake.ui.settings.SettingsScreen
+import com.example.awake.ui.settings.UpdateMessagesScreen
 import com.example.awake.ui.timetable.CourseDetailScreen
 import com.example.awake.ui.timetable.CourseDetailViewModel
 import com.example.awake.ui.timetable.CourseDetailViewModelFactory
@@ -47,6 +43,8 @@ import com.example.awake.ui.timetable.TimetableViewModel
 import com.example.awake.ui.timetable.TimetableViewModelFactory
 import com.example.awake.data.widget.WidgetOpenRequest
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun AppNavHost(
@@ -55,7 +53,7 @@ fun AppNavHost(
     onWidgetOpenConsumed: () -> Unit
 ) {
     val navController = rememberNavController()
-    val updateState by container.updateManager.state.collectAsState()
+    val updates = container.updateManager
     val observe = ObserveTimetableUseCase(container.localRepository)
     val refresh = RefreshTimetableUseCase(container.scheduleRouter)
     val importer = ImportTimetableUseCase(container.localRepository, container.scheduleRouter)
@@ -77,6 +75,8 @@ fun AppNavHost(
     }
     NavHost(navController = navController, startDestination = Routes.TIMETABLE) {
         composable(Routes.TIMETABLE) {
+            val unreadFlow = remember(updates) { updates.state.map { it.hasUnreadMessages }.distinctUntilChanged() }
+            val hasUnreadMessages by unreadFlow.collectAsStateWithLifecycle(updates.state.value.hasUnreadMessages)
             TimetableScreen(
                 viewModel = timetableVm,
                 auth = container.authRepository,
@@ -85,7 +85,9 @@ fun AppNavHost(
                 onImportAdd = { navController.navigate(Routes.schoolPicker("add")) },
                 onImportOverwrite = { navController.navigate(Routes.schoolPicker("overwrite")) },
                 onSettings = { navController.navigate(Routes.SETTINGS) },
-                onCourse = { navController.navigate(Routes.courseDetail(it)) },
+                onMessages = { navController.navigate(Routes.MESSAGES) },
+                hasUnreadMessages = hasUnreadMessages,
+                onCourse = { courseId, sectionId -> navController.navigate(Routes.courseDetail(courseId, sectionId)) },
                 onAddCourse = { timetableId, dayOfWeek, startPeriod ->
                     navController.navigate(Routes.courseEditor(timetableId, dayOfWeek, startPeriod))
                 }
@@ -179,15 +181,33 @@ fun AppNavHost(
                 themeMode = container.themeModeFlow,
                 onThemeModeChange = container::setThemeMode,
                 onBack = { navController.popBackStack() },
-                updateManager = container.updateManager,
+                updateManager = updates,
+                onMessages = { navController.navigate(Routes.MESSAGES) },
                 onLogin = { school -> navController.navigate(Routes.login(school, "timetable")) }
             )
         }
-        composable(Routes.COURSE_DETAIL, arguments = listOf(navArgument("courseId") { type = NavType.LongType })) { entry ->
+        composable(Routes.MESSAGES) {
+            val state by updates.state.collectAsStateWithLifecycle()
+            UpdateMessagesScreen(
+                state = state,
+                onCheck = updates::checkUpdate,
+                onMarkAllRead = updates::markMessagesRead,
+                onDownload = updates::startDownload,
+                onClose = { navController.popBackStack() }
+            )
+        }
+        composable(
+            Routes.COURSE_DETAIL,
+            arguments = listOf(
+                navArgument("courseId") { type = NavType.LongType },
+                navArgument("sectionId") { type = NavType.LongType; defaultValue = -1L }
+            )
+        ) { entry ->
             val courseId = entry.arguments?.getLong("courseId") ?: return@composable
             val vm: CourseDetailViewModel = viewModel(factory = CourseDetailViewModelFactory(container.localRepository, container.reminderCoordinator, courseId))
             CourseDetailScreen(
                 viewModel = vm,
+                selectedSectionId = entry.arguments?.getLong("sectionId") ?: -1L,
                 onBack = navController::navigateUp,
                 onEditSection = { sectionId ->
                     navController.navigate(Routes.courseEditor(0L, 1, 1, sectionId = sectionId))
@@ -195,8 +215,8 @@ fun AppNavHost(
                 onAddSection = { timetableId, masterId ->
                     navController.navigate(Routes.courseEditor(timetableId, 1, 1, masterId = masterId))
                 },
-                onAddLab = { courseId ->
-                    navController.navigate(Routes.labEditor(courseId))
+                onAddSession = { courseId, sectionId, kind ->
+                    navController.navigate(Routes.sessionEditor(courseId, sectionId, kind))
                 }
             )
         }
@@ -234,22 +254,28 @@ fun AppNavHost(
             )
         }
         composable(
-            Routes.LAB_EDITOR,
-            arguments = listOf(navArgument("courseId") { type = NavType.LongType })
+            Routes.SESSION_EDITOR,
+            arguments = listOf(
+                navArgument("courseId") { type = NavType.LongType },
+                navArgument("sectionId") { type = NavType.LongType; defaultValue = -1L },
+                navArgument("kind") { type = NavType.StringType; defaultValue = SessionKind.LAB.name }
+            )
         ) { entry ->
             val courseId = entry.arguments?.getLong("courseId") ?: return@composable
             val vm: LabSessionEditorViewModel = viewModel(
                 factory = LabSessionEditorViewModelFactory(
                     container.localRepository,
                     LabSessionUseCase(container.localRepository, container.reminderCoordinator),
-                    courseId
+                    courseId,
+                    entry.arguments?.getLong("sectionId") ?: -1L,
+                    SessionKind.valueOf(entry.arguments?.getString("kind") ?: SessionKind.LAB.name)
                 )
             )
             LabSessionEditorScreen(
                 viewModel = vm,
                 onBack = navController::navigateUp,
                 onDone = { timetableId, week ->
-                    // 回到课表并切到实验课所在周，避免用户四处找刚加的课。
+                    // 回到课表并显示新安排的第一组时段。
                     timetableVm.openTimetableWeek(timetableId, week)
                     navController.popBackStack(Routes.TIMETABLE, false)
                 }
@@ -257,32 +283,4 @@ fun AppNavHost(
         }
     }
 
-    if (updateState.showMajorDialog) {
-        AlertDialog(
-            onDismissRequest = { container.updateManager.dismissMajorDialog() },
-            title = { Text("发现新版本") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("更新内容：", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        updateState.majorNotes,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { container.updateManager.dismissMajorDialog() }) {
-                    Text("稍后")
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        container.updateManager.dismissMajorDialog()
-                        navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
-                    }
-                ) { Text("前往更新") }
-            }
-        )
-    }
 }

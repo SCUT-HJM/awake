@@ -2,16 +2,10 @@ package com.example.awake.data.update
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 
 /**
  * 版本更新的下载、完整性校验与安装启动。
@@ -23,48 +17,13 @@ import okhttp3.Request
  */
 object ApkUpdateSupport {
 
-    /** 在后台下载 APK 到私有目录并校验；[onProgress] 为 (已下载字节, 总字节)。 */
-    suspend fun downloadApk(
-        context: Context,
-        url: String,
-        expectedSha256: String?,
-        onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> }
-    ): File = withContext(Dispatchers.IO) {
-        val dir = File(context.getExternalFilesDir(null), "updates").apply { mkdirs() }
-        val target = File(dir, "awake-update.apk")
-        val client = OkHttpClient.Builder()
-            .callTimeout(10, TimeUnit.MINUTES)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .build()
-        val request = Request.Builder().url(url).build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("下载失败：GitHub 返回 ${response.code}")
-            }
-            val body = response.body ?: throw IOException("下载失败：响应为空")
-            val total = body.contentLength()
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE.coerceAtMost(64 * 1024))
-            var downloaded = 0L
-            body.byteStream().use { input ->
-                target.outputStream().use { output ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        onProgress(downloaded, total)
-                    }
-                }
-            }
-        }
-        // 校验完整性：发布说明里有约定 sha256 时强制校验。
+    /** 校验已完成的系统下载；不能把未完成文件当作安装包复用。 */
+    fun verifyApk(target: File, expectedSha256: String?) {
+        if (!target.isFile || target.length() == 0L) throw IOException("安装包不存在或尚未下载完成，请重试")
         val actual = sha256(target)
         if (expectedSha256 != null && !expectedSha256.equals(actual, ignoreCase = true)) {
-            target.delete()
-            throw IOException("下载文件校验失败（SHA-256 不匹配），已删除，请稍后重试")
+            throw IOException("下载文件校验失败（SHA-256 不匹配），请稍后重试")
         }
-        target
     }
 
     fun sha256(file: File): String {

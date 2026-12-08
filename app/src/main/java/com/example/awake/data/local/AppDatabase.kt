@@ -16,7 +16,7 @@ import com.example.awake.domain.model.CourseIdentity
         CourseWeekEntity::class,
         PeriodConfigEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -482,6 +482,14 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL(
                     "ALTER TABLE timetables ADD COLUMN syncConfirmedRemoteHash TEXT NOT NULL DEFAULT ''"
                 )
+            }
+        }
+
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE course_sections ADD COLUMN exactStartTime TEXT")
+                db.execSQL("ALTER TABLE course_sections ADD COLUMN exactEndTime TEXT")
+                db.execSQL("ALTER TABLE course_sections ADD COLUMN examDate TEXT")
             }
         }
 

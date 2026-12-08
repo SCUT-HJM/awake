@@ -1,15 +1,18 @@
 package com.example.awake.ui.navigation
 
+import com.example.awake.domain.usecase.SessionKind
+
 object Routes {
     const val TIMETABLE = "timetable"
     const val SCHOOL_PICKER = "school-picker/{mode}"
     const val LOGIN = "login?school={school}&returnTo={returnTo}"
     const val TERM_IMPORT = "term-import?mode={mode}&school={school}"
     const val SETTINGS = "settings"
-    const val COURSE_DETAIL = "course-detail/{courseId}"
+    const val MESSAGES = "messages"
+    const val COURSE_DETAIL = "course-detail/{courseId}?sectionId={sectionId}"
     const val COURSE_EDITOR =
         "course-editor/{timetableId}/{dayOfWeek}/{startPeriod}?sectionId={sectionId}&masterId={masterId}"
-    const val LAB_EDITOR = "lab-editor/{courseId}"
+    const val SESSION_EDITOR = "lab-editor/{courseId}?sectionId={sectionId}&kind={kind}"
 
     /** 学校选择页；mode 会透传给后续导入页。 */
     fun schoolPicker(mode: String) = "school-picker/$mode"
@@ -21,10 +24,10 @@ object Routes {
     fun login(school: String = "SCUT", returnTo: String = "import") =
         "login?school=$school&returnTo=$returnTo"
 
-    fun courseDetail(courseId: Long) = "course-detail/$courseId"
+    fun courseDetail(courseId: Long, sectionId: Long) = "course-detail/$courseId?sectionId=$sectionId"
 
-    /** 以 courseId 对应课程为模板添加实验课。 */
-    fun labEditor(courseId: Long) = "lab-editor/$courseId"
+    fun sessionEditor(courseId: Long, sectionId: Long, kind: SessionKind) =
+        "lab-editor/$courseId?sectionId=$sectionId&kind=${kind.name}"
 
     fun courseEditor(
         timetableId: Long,

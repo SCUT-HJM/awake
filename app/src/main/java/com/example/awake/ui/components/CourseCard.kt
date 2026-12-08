@@ -7,9 +7,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,10 +20,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -65,12 +75,9 @@ fun CourseCard(course: CourseSlotEntity, onClick: () -> Unit, modifier: Modifier
 }
 
 @Composable
-fun WeekGridCourseCard(
+internal fun WeekGridCourseCard(
     course: CourseSlotEntity,
-    rowHeight: Dp,
-    periodHeights: List<Dp>,
-    periodOffsets: List<Dp>,
-    gridContentHeight: Dp,
+    range: TimetableRange,
     columnWidth: Dp,
     laneIndex: Int = 0,
     laneCount: Int = 1,
@@ -85,91 +92,173 @@ fun WeekGridCourseCard(
     modifier: Modifier = Modifier
 ) {
     val resolvedPalette = palette ?: paletteForAccent(course.color, LocalDarkTheme.current)
+    val exam = course.examDate != null
     val span = (course.endPeriod - course.startPeriod + 1).coerceAtLeast(1)
-    val height = heightForCourse(course, periodHeights, rowHeight, span)
+    val height = if (exam) range.height else (range.height - 5.dp).coerceAtLeast(minOf(28.dp, range.height))
+    val hasRoom = showRoom && course.room.isNotBlank()
     val accent = resolvedPalette.accent
-    val background = resolvedPalette.background
-    val safeLaneCount = laneCount.coerceAtLeast(1)
-    val laneWidth = (columnWidth / safeLaneCount).coerceAtLeast(1.dp)
-    val laneStart = laneWidth * laneIndex.coerceIn(0, safeLaneCount - 1)
-    // 外层占满整个课表网格，内层再把课程放到对应节次和横向列。
-    // 这样不会因为 offset 子布局的测量顺序导致第 3 节及以后课程出现 0 尺寸。
+    val laneWidth = (columnWidth / laneCount).coerceAtLeast(1.dp)
+    val laneStart = laneWidth * laneIndex
+    val laneInset = if (laneCount == 1) 3.dp else 1.dp
+    val textInset = if (laneCount == 1) 3.dp else 1.dp
+    val shape = RoundedCornerShape(8.dp)
+    val outline = if (exam) {
+        Modifier.examOutline(MaterialTheme.colorScheme.tertiary)
+    } else {
+        Modifier.border(1.dp, accent.copy(alpha = 0.75f), shape)
+    }
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .height(gridContentHeight)
+            .offset(x = laneStart, y = range.top)
+            .width(laneWidth)
+            .height(height)
+            .padding(horizontal = laneInset, vertical = if (exam) 0.dp else 2.dp)
+            .alpha(if (isCurrentWeek) 1f else 0.42f)
+            .clip(shape)
+            .background(resolvedPalette.background)
+            .then(outline)
+            .clickable(onClick = onClick)
+            .padding(horizontal = textInset, vertical = if (exam) 2.dp else 4.dp)
+            .semantics {
+                contentDescription = buildString {
+                    if (showCourseName) append(course.name)
+                    if (exam) {
+                        if (showCourseName) append("，")
+                        append("考试，${course.examDate}，${course.exactStartTime}–${course.exactEndTime}")
+                    } else {
+                        append("，第${course.startPeriod}到${course.endPeriod}节")
+                    }
+                    if (hasRoom) append("，${course.room}")
+                    if (exam && showTeacher && course.teacher.isNotBlank()) append("，${course.teacher}")
+                    if (!isCurrentWeek) append("，非本周课程")
+                }
+            },
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = laneStart,
-                    top = periodOffsets.getOrElse(course.startPeriod - 1) { rowHeight * (course.startPeriod - 1) }
-                )
-        ) {
-            Box(
-                modifier = Modifier
-                    .alpha(if (isCurrentWeek) 1f else 0.42f)
-                    .width(laneWidth)
-                    .height(height)
-                    .padding(horizontal = 3.dp, vertical = 2.dp)
-                    .background(background, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onClick)
-                    .border(1.dp, accent.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 3.dp, vertical = 4.dp)
-                    .semantics {
-                        contentDescription = buildString {
-                            append(course.name)
-                            append("，第${course.startPeriod}到${course.endPeriod}节")
-                            if (!isCurrentWeek) append("，非本周课程")
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    if (showCourseName) {
-                        Text(
-                            text = course.name.ifBlank { "未命名" },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            maxLines = if (span >= 3) 4 else 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (showTeacher && course.teacher.isNotBlank()) {
-                        Text(
-                            text = course.teacher,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 9.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 1.dp)
-                        )
-                    }
-                    if (showRoom && course.room.isNotBlank()) {
-                        Text(
-                            text = "@${course.room}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 9.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = Int.MAX_VALUE,
-                            softWrap = true,
-                            overflow = TextOverflow.Visible,
-                            modifier = Modifier.padding(top = 1.dp)
-                        )
-                    }
-                    weekParityLabel(course.rawWeekText, currentWeek, totalWeeks)?.let {
-                        StatusPill(it, accent)
-                    }
+        if (exam) {
+            ExamCardContent(
+                course, width = laneWidth - (laneInset + textInset) * 2, height = height - 4.dp,
+                showCourseName = showCourseName, showRoom = hasRoom, showTeacher = showTeacher
+            )
+        } else {
+            val lineHeight = 13.sp
+            val linesThatFit = ((height - 12.dp) / with(LocalDensity.current) { lineHeight.toDp() }).toInt()
+            val nameLines = (linesThatFit - if (hasRoom) 1 else 0).coerceIn(1, if (laneCount > 1 || span >= 3) 4 else 2)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (showCourseName) {
+                    Text(
+                        text = course.name.ifBlank { "未命名" },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (laneCount > 1) 10.sp else MaterialTheme.typography.labelSmall.fontSize,
+                        textAlign = TextAlign.Center,
+                        lineHeight = lineHeight,
+                        maxLines = nameLines,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (hasRoom) {
+                    Text(
+                        text = course.room,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = if (laneCount > 1) 8.5.sp else 11.sp,
+                        letterSpacing = if (laneCount > 1) 0.sp else MaterialTheme.typography.labelSmall.letterSpacing,
+                        lineHeight = lineHeight,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (showTeacher && course.teacher.isNotBlank()) {
+                    Text(
+                        text = course.teacher,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        lineHeight = lineHeight,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                weekParityLabel(course.rawWeekText, currentWeek, totalWeeks)?.let {
+                    StatusPill(it, accent)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ExamCardContent(
+    course: CourseSlotEntity,
+    width: Dp,
+    height: Dp,
+    showCourseName: Boolean,
+    showRoom: Boolean,
+    showTeacher: Boolean
+) {
+    val lineHeight = 11.sp
+    val density = LocalDensity.current
+    val lines = (height / with(density) { lineHeight.toDp() }).toInt().coerceAtLeast(1)
+    val compact = width < with(density) { 26.sp.toDp() }
+    val detailsStyle = MaterialTheme.typography.labelSmall.copy(
+        fontSize = if (compact) 8.sp else 9.sp,
+        letterSpacing = 0.sp,
+        lineHeight = lineHeight
+    )
+    val textMeasurer = rememberTextMeasurer()
+    val availableWidth = with(density) { width.roundToPx() } - 1
+    fun fits(text: String): Boolean =
+        textMeasurer.measure(AnnotatedString(text), style = detailsStyle, maxLines = 1, softWrap = false)
+            .size.width <= availableWidth
+
+    val times = listOfNotNull(course.exactStartTime, course.exactEndTime)
+    val timeRange = times.joinToString("–")
+    val clock = when {
+        lines >= 2 && fits(timeRange) -> listOf(timeRange)
+        lines >= 3 && times.all(::fits) -> times
+        else -> emptyList()
+    }
+    val room = course.room.takeIf { showRoom && lines - clock.size >= 3 }
+    val teacher = course.teacher.takeIf { showTeacher && it.isNotBlank() && lines - clock.size >= 5 }
+    val title = course.name.removeSuffix("（考试）").takeIf { showCourseName && it.isNotBlank() } ?: "考试"
+    val detail = clock + listOfNotNull(room, teacher)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            fontSize = if (compact) 9.sp else 11.sp,
+            textAlign = TextAlign.Center,
+            lineHeight = lineHeight,
+            maxLines = (lines - detail.size).coerceIn(1, 4),
+            overflow = TextOverflow.Ellipsis
+        )
+        detail.forEach { text ->
+            Text(
+                text = text,
+                style = detailsStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+internal fun Modifier.examOutline(color: Color): Modifier = drawWithCache {
+    val width = 2.dp.toPx()
+    val inset = width / 2
+    val radius = CornerRadius((size.minDimension / 2 - inset).coerceIn(0f, 8.dp.toPx() - inset))
+    val stroke = Stroke(width = width, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 2.dp.toPx())))
+    onDrawWithContent {
+        drawContent()
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(inset, inset),
+            size = Size((size.width - width).coerceAtLeast(0f), (size.height - width).coerceAtLeast(0f)),
+            cornerRadius = radius,
+            style = stroke
+        )
     }
 }
 
@@ -226,24 +315,6 @@ private fun rgbToHsv(color: Int): Triple<Float, Float, Float> {
     }.let { if (it < 0f) it + 360f else it }
     val saturation = if (max <= 0f) 0f else delta / max
     return Triple(hue, saturation, max)
-}
-
-private fun heightForCourse(
-    course: CourseSlotEntity,
-    periodHeights: List<Dp>,
-    rowHeight: Dp,
-    span: Int
-): Dp {
-    val start = course.startPeriod
-    val end = course.endPeriod
-    if (start < 1 || end < start || end > periodHeights.size) {
-        return (rowHeight * span - 5.dp).coerceAtLeast(38.dp)
-    }
-    return periodHeights
-        .subList(start - 1, end)
-        .reduce { acc, height -> acc + height }
-        .minus(5.dp)
-        .coerceAtLeast(28.dp)
 }
 
 /**

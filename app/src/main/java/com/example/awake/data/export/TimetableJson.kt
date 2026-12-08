@@ -1,5 +1,10 @@
 package com.example.awake.data.export
 
+import com.example.awake.domain.usecase.ExamSessionSpec
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeParseException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -41,7 +46,8 @@ object TimetableJson {
         val endPeriod: Int,
         val room: String,
         val teacher: String,
-        val rawWeekText: String
+        val rawWeekText: String,
+        val exam: ExamSessionSpec? = null
     )
 
     data class JsonCourse(
@@ -60,7 +66,11 @@ object TimetableJson {
     data class JsonTimetableData(
         val meta: JsonTimetableMeta,
         val courses: List<JsonCourse>
-    )
+    ) {
+        val suggestedStartDate: String?
+            get() = meta.startDate ?: courses.asSequence().flatMap { it.sections.asSequence() }
+                .mapNotNull { it.exam?.date }.minOrNull()?.with(DayOfWeek.MONDAY)?.toString()
+    }
 
     /** 解析分享文本；格式非法时抛 IllegalArgumentException，message 可直接展示。 */
     fun parse(raw: String): JsonTimetableData {
@@ -92,7 +102,23 @@ object TimetableJson {
             }
             val sections = mutableListOf<JsonSection>()
             for (j in 0 until sectionsJson.length()) {
-                val section = sectionsJson.optJSONObject(j) ?: continue
+                val section = sectionsJson.optJSONObject(j)
+                    ?: throw IllegalArgumentException("课程“$name”的第 ${j + 1} 个时段格式无效")
+                if (listOf("examDate", "exactStartTime", "exactEndTime").any { !section.isNull(it) }) {
+                    val exam = try {
+                        ExamSessionSpec(
+                            LocalDate.parse(section.optString("examDate")),
+                            LocalTime.parse(section.optString("exactStartTime")),
+                            LocalTime.parse(section.optString("exactEndTime")),
+                            section.optString("room")
+                        )
+                    } catch (error: DateTimeParseException) {
+                        throw IllegalArgumentException("课程“$name”的考试需要完整日期和起止时间（yyyy-MM-dd、HH:mm）")
+                    }
+                    // 实际周次和内部节次索引需按最终选择的开学日和课表配置生成。
+                    sections += JsonSection(exam.date.dayOfWeek.value, 1, 1, exam.room, section.optString("teacher"), "", exam)
+                    continue
+                }
                 val day = section.optInt("dayOfWeek", 0)
                 if (day !in 1..7) throw IllegalArgumentException("课程“$name”的星期无效（$day）")
                 val start = section.optInt("startPeriod", 0)
@@ -133,12 +159,19 @@ object TimetableJson {
     }
 
     private fun sectionJson(section: JsonSection) = JSONObject().apply {
-        put("dayOfWeek", section.dayOfWeek)
-        put("startPeriod", section.startPeriod)
-        put("endPeriod", section.endPeriod)
+        val exam = section.exam
+        if (exam != null) {
+            put("examDate", exam.date.toString())
+            put("exactStartTime", exam.startTime.toString())
+            put("exactEndTime", exam.endTime.toString())
+        } else {
+            put("dayOfWeek", section.dayOfWeek)
+            put("startPeriod", section.startPeriod)
+            put("endPeriod", section.endPeriod)
+            put("rawWeekText", section.rawWeekText)
+        }
         put("room", section.room)
         put("teacher", section.teacher)
-        put("rawWeekText", section.rawWeekText)
     }
 
     private fun courseJson(course: JsonCourse) = JSONObject().apply {

@@ -19,7 +19,8 @@ data class AuthUiState(
     val authenticated: Boolean = false,
     val confirming: Boolean = false,
     val academicYears: List<RemoteAcademicYear> = emptyList(),
-    val academicTermsLoading: Boolean = false
+    val academicTermsLoading: Boolean = false,
+    val entryFailed: Boolean = false
 )
 
 class AuthViewModel(
@@ -56,25 +57,26 @@ class AuthViewModel(
         mode: ScutAccessMode = _uiState.value.selectedMode,
         onAuthenticated: () -> Unit
     ) {
+        if (currentWebView === webView && attachedMode == mode) return
         currentWebView = webView
-        if (attachedMode == mode) return
+        _uiState.value = _uiState.value.copy(entryFailed = false)
         Log.d("AwakeAuth", "attach mode=$mode previous=$attachedMode")
         attachedMode = mode
         // 重新 attach 后，旧入口的 WebView 回调仍可能迟到；只有「仍然 attach 在
         // 该入口、且 UI 仍显示该入口」的回调才允许写状态，避免旧回调把模式选择
         // 或状态消息改回去（例如直连失败自动切换 VPN 时被迟到的 onReady 覆盖）。
         fun isCurrent(target: ScutAccessMode): Boolean =
-            attachedMode == target && _uiState.value.selectedMode == target
+            currentWebView === webView && attachedMode == target && _uiState.value.selectedMode == target
         login.attach(
             webView = webView,
             accessMode = mode,
             onBlocked = { reason ->
                 if (!isCurrent(mode)) return@attach
-                _uiState.value = _uiState.value.copy(status = reason, selectedMode = mode, confirming = false)
+                _uiState.value = _uiState.value.copy(status = reason, confirming = false, entryFailed = true)
             },
             onFailure = { reason ->
                 if (!isCurrent(mode)) return@attach
-                _uiState.value = _uiState.value.copy(status = reason, selectedMode = mode, confirming = false)
+                _uiState.value = _uiState.value.copy(status = reason, confirming = false, entryFailed = true)
             },
             onNetworkFailure = { reason ->
                 if (!isCurrent(mode)) return@attach
@@ -88,11 +90,11 @@ class AuthViewModel(
                         status = "直连入口连接失败；校外网络可能无法直连教务系统，已自动切换到 WebVPN 门户"
                     )
                 } else {
-                    _uiState.value = _uiState.value.copy(status = reason, selectedMode = mode, confirming = false)
+                    _uiState.value = _uiState.value.copy(status = reason, confirming = false, entryFailed = true)
                 }
             },
             onReady = {
-                if (!isCurrent(mode)) return@attach
+                if (!isCurrent(mode) || _uiState.value.entryFailed) return@attach
                 _uiState.value = _uiState.value.copy(
                     status = when {
                         mode == ScutAccessMode.WEB_VPN && autoSwitchedFromDirect ->
@@ -205,7 +207,8 @@ class AuthViewModel(
     }
 
     fun cancel(webView: WebView) {
-        if (currentWebView === webView) currentWebView = null
+        if (currentWebView !== webView) return
+        currentWebView = null
         attachedMode = null
         login.cancel(webView)
     }

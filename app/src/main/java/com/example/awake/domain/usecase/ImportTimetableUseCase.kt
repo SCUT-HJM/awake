@@ -41,7 +41,8 @@ class ImportTimetableUseCase(
         campusCode: String = "",
         ownerConfirmed: Boolean = false,
         contentConfirmed: Boolean = false,
-        confirmation: TimetableSyncConfirmationRequest? = null
+        confirmation: TimetableSyncConfirmationRequest? = null,
+        startDate: String? = null
     ): ImportTimetableResult {
         require(xnm > 0) { "学年起始年无效" }
         require(xqm.isNotBlank()) { "学期码不能为空" }
@@ -57,7 +58,10 @@ class ImportTimetableUseCase(
             val target = local.getTimetableOrNull(overrideTarget) ?: error("要覆盖的课表不存在")
             originalMeta = target
             // 覆盖当前课表：学期标识、名称更新为本次导入内容，再按该课表执行同步替换。
-            timetable = target.copy(xnm = xnm, xqm = xqm, label = label, schoolCode = school.code, campusCode = campusCode).also {
+            timetable = target.copy(
+                xnm = xnm, xqm = xqm, label = label, schoolCode = school.code, campusCode = campusCode,
+                startDate = startDate ?: target.startDate
+            ).also {
                 local.updateTimetable(it)
             }
         } else {
@@ -70,6 +74,11 @@ class ImportTimetableUseCase(
             createdForThisImport = policy == ExistingTimetablePolicy.CREATE_NEW || existing == null
         }
         return try {
+            // 先按新起点校验现有考试，日期超出学期时原有教务课程仍完整。
+            if (startDate != null && timetable.startDate != startDate) {
+                if (!createdForThisImport) originalMeta = timetable
+                local.updateTimetable(timetable.copy(startDate = startDate))
+            }
             val warnings = remote.import(
                 timetable.id,
                 selectedRemoteKeys,
@@ -78,7 +87,7 @@ class ImportTimetableUseCase(
                 contentConfirmed = contentConfirmed || createdForThisImport,
                 confirmation = confirmation
             )
-            ImportTimetableResult(timetable, warnings)
+            ImportTimetableResult(local.getTimetable(timetable.id), warnings)
         } catch (error: Throwable) {
             if (createdForThisImport) local.deleteTimetable(timetable.id)
             // 覆盖现有课表失败：恢复学期元数据，保证旧课表信息一致。

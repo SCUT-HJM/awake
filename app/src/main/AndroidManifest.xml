@@ -30,6 +30,13 @@
         android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config">
         <receiver
+            android:name=".data.update.UpdateDownloadNotificationReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.DOWNLOAD_NOTIFICATION_CLICKED" />
+            </intent-filter>
+        </receiver>
+        <receiver
             android:name=".data.notification.CourseReminderReceiver"
             android:exported="false" />
         <receiver

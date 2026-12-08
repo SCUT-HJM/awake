@@ -1,138 +1,68 @@
 package com.example.awake.ui.auth
 
 import android.webkit.WebView
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material3.Button
-import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.awake.data.remote.JnuAuthRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun JnuLoginScreen(
-    auth: JnuAuthRepository,
-    onAuthenticated: () -> Unit,
-    onBack: () -> Unit
-) {
-    var webViewState by remember { mutableStateOf<WebView?>(null) }
-    var status by remember { mutableStateOf("正在打开暨南大学登录页…") }
+fun JnuLoginScreen(auth: JnuAuthRepository, onAuthenticated: () -> Unit, onBack: () -> Unit) {
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    var status by remember(attempt) { mutableStateOf("正在打开暨南大学登录页…") }
+    var failed by remember(attempt) { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = { Text("暨南大学登录") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
-                    }
-                }
-            )
+    // 扫码登录可能只改变页面内容，不触发 onPageFinished。
+    LaunchedEffect(webView, failed) {
+        val view = webView ?: return@LaunchedEffect
+        if (failed) return@LaunchedEffect
+        while (isActive) {
+            delay(750)
+            auth.confirmCurrentPage(view, onAuthenticated, onFailure = {})
         }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    "请仅在官方页面输入本人账号，Awake 不读取或保存密码。",
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Text(
-                        status,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Button(
-                    onClick = {
-                        val webView = webViewState ?: return@Button
-                        auth.confirmCurrentPage(
-                            webView,
-                            onAuthenticated = onAuthenticated,
-                            onFailure = { status = it }
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 44.dp)
-                ) {
-                    Text("没有自动跳转？重新检查登录状态")
-                }
+    }
+
+    SchoolLoginLayout(
+        title = "暨南大学登录",
+        status = status,
+        failed = failed,
+        actionLabel = if (failed) "重新打开登录页" else "重新检查登录状态",
+        actionEnabled = webView != null,
+        onAction = {
+            if (failed) attempt++ else webView?.let {
+                auth.confirmCurrentPage(it, onAuthenticated, onFailure = { reason -> status = reason })
             }
-            // 扫码登录常见是 JS/AJAX 改写页面，不一定触发 WebView 的 onPageFinished。
-            // 低频轮询当前 URL/Cookie 状态，避免必须手动点“重新检查”。
-            LaunchedEffect(webViewState) {
-                val webView = webViewState ?: return@LaunchedEffect
-                while (isActive) {
-                    delay(750)
-                    auth.confirmCurrentPage(
-                        webView,
-                        onAuthenticated = onAuthenticated,
-                        onFailure = { }
-                    )
-                }
-            }
+        },
+        onBack = onBack
+    ) { modifier ->
+        key(attempt) {
             AndroidView(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                factory = { ctx ->
-                    WebView(ctx).also { webView ->
-                        webViewState = webView
-                        auth.attach(
-                            webView,
-                            onStatus = { status = it },
-                            onFailure = { status = it },
+                modifier = modifier,
+                factory = { context ->
+                    WebView(context).also { view ->
+                        webView = view
+                        auth.attach(view,
+                            onStatus = { if (!failed) status = it },
+                            onFailure = { failed = true; status = it },
                             onAuthenticated = onAuthenticated
                         )
                     }
                 },
-                onRelease = { webView ->
-                    webViewState = null
-                    auth.cancel(webView)
-                    webView.destroy()
+                onRelease = { released ->
+                    if (webView === released) {
+                        webView = null
+                        auth.cancel(released)
+                    }
+                    released.destroy()
                 }
             )
         }

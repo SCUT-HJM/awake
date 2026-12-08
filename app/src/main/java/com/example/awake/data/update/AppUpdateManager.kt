@@ -1,7 +1,13 @@
 package com.example.awake.data.update
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.io.File
+import java.io.IOException
+import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,29 +19,50 @@ data class AppUpdateState(
     val currentVersionName: String = "",
     val currentVersionCode: Int = 0,
     val checking: Boolean = false,
+    val checkFailed: Boolean = false,
     val status: String? = null,
-    val latest: GitHubRelease? = null,
-    val showUpdateDialog: Boolean = false,
+    val recentReleases: List<GitHubRelease> = emptyList(),
+    val readThroughVersion: Int = 0,
     val downloading: Boolean = false,
     val downloadProgress: Float = 0f,
-    val showMajorDialog: Boolean = false,
-    val majorNotes: String = "",
-    val openUpdateRequested: Boolean = false,
+    val downloadRelease: GitHubRelease? = null,
     val downloadedRelease: GitHubRelease? = null,
     val downloadedFile: File? = null,
     val readyInstall: Boolean = false
-)
+) {
+    val messages: List<GitHubRelease>
+        get() {
+            val download = downloadRelease ?: return recentReleases
+            if (recentReleases.any { it.versionCode == download.versionCode }) return recentReleases
+            return (recentReleases + download).sortedByDescending { it.versionCode }
+        }
+
+    val availableRelease: GitHubRelease?
+        get() = messages.firstOrNull()?.takeIf {
+            GitHubReleaseChecker.hasUpdate(it.versionCode, currentVersionCode)
+        }
+
+    val hasUnreadMessages: Boolean get() = messages.any(::isUnread)
+
+    fun isUnread(release: GitHubRelease): Boolean =
+        release.versionCode > maxOf(currentVersionCode, readThroughVersion)
+}
 
 /**
- * 应用级更新协调器：让下载不跟随设置页销毁，并负责打开时的大版本提醒。
+ * 应用级更新协调器：缓存版本消息，下载由系统任务继续执行。
  */
-class AppUpdateManager(
+class AppUpdateManager internal constructor(
     context: Context,
     private val checker: GitHubReleaseChecker = GitHubReleaseChecker(),
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    downloadBackend: ApkDownloadBackend? = null,
+    downloadStore: ApkDownloadStore? = null,
+    resolveDownloadUrl: ((GitHubRelease) -> String?)? = null,
+    private val launchInstaller: (Context, File) -> Unit = ApkUpdateSupport::installApk,
+    messagePreferences: SharedPreferences = context.getSharedPreferences("awake_update_settings", Context.MODE_PRIVATE)
 ) {
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val messages = UpdateMessageStore(messagePreferences)
 
     private val initialPackageInfo = runCatching {
         appContext.packageManager.getPackageInfo(appContext.packageName, 0)
@@ -49,155 +76,117 @@ class AppUpdateManager(
             } else {
                 @Suppress("DEPRECATION")
                 initialPackageInfo?.versionCode ?: 0
-            }
+            },
+            recentReleases = messages.readReleases(),
+            readThroughVersion = messages.readThroughVersion
         )
     )
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
-    private var majorCheckStarted = false
+    @Volatile private var appInForeground = false
+    private val downloadDirectory = File(appContext.getExternalFilesDir(null), "updates")
+    private val downloads = PersistentApkDownloader(
+        backend = downloadBackend ?: SystemApkDownloadBackend(appContext),
+        store = downloadStore ?: PreferencesApkDownloadStore(appContext, downloadDirectory),
+        directory = downloadDirectory,
+        currentVersionCode = _state.value.currentVersionCode,
+        resolveUrl = resolveDownloadUrl ?: checker::resolveApkUrl,
+        scope = scope
+    )
 
-    /**
-     * 打开应用时检查跨大版本更新。
-     *
-     * 每天最多检查一次：之前每次启动都会请求 Releases 接口，配合共享出口 IP
-     * 很容易触发 GitHub 匿名限流。提醒展示后写入偏好，后续启动不再重复提醒。
-     */
-    fun checkMajorUpdate() {
-        if (majorCheckStarted) return
-        majorCheckStarted = true
-        val today = java.time.LocalDate.now().toString()
-        if (prefs.getString(KEY_LAST_MAJOR_CHECK_DAY, null) == today) return
+    init {
         scope.launch {
-            val release = runCatching { checker.fetchLatestRelease() }.getOrNull() ?: return@launch
-            prefs.edit().putString(KEY_LAST_MAJOR_CHECK_DAY, today).apply()
-            val current = _state.value
-            if (release.versionCode <= current.currentVersionCode) return@launch
-            val currentTrain = majorTrain(current.currentVersionName) ?: return@launch
-            val latestTrain = majorTrain(release.versionName) ?: return@launch
-            if (latestTrain <= currentTrain) return@launch
-            if (prefs.getInt(KEY_ACK_MAJOR_TRAIN, -1) == latestTrain) return@launch
-
-            val releases = runCatching { checker.fetchReleases() }.getOrDefault(emptyList())
-            val notes = combinedNotes(releases, currentTrain, current.currentVersionCode, release)
-            prefs.edit().putInt(KEY_ACK_MAJOR_TRAIN, latestTrain).apply()
-            _state.update {
-                it.copy(
-                    latest = release,
-                    showMajorDialog = true,
-                    majorNotes = notes
-                )
+            downloads.state.collect { download ->
+                if (download.release == null || download.file != null && !download.readyInstall) return@collect
+                _state.update {
+                    it.copy(
+                        downloadRelease = download.release,
+                        downloading = download.downloading,
+                        downloadProgress = download.progress,
+                        downloadedRelease = download.release.takeIf { download.file != null },
+                        downloadedFile = download.file,
+                        readyInstall = download.readyInstall,
+                        status = download.status
+                    )
+                }
+                if (download.readyInstall && appInForeground) {
+                    withContext(Dispatchers.Main) { installDownloaded() }
+                }
             }
         }
     }
 
+    private var launchCheckDay: LocalDate? = null
+
+    /** 一天自动检查一次，结果从课表的消息入口查看。 */
+    @Synchronized
+    fun checkOnLaunch() {
+        val today = LocalDate.now()
+        if (launchCheckDay == today || messages.lastCheckDay == today.toString()) return
+        launchCheckDay = today
+        checkUpdate()
+    }
+
+    @Synchronized
     fun checkUpdate() {
         if (_state.value.checking || _state.value.downloading) return
+        _state.update { it.copy(checking = true, checkFailed = false, status = null) }
         scope.launch {
-            _state.update { it.copy(checking = true, status = "正在检查更新…") }
-            runCatching { checker.fetchLatestRelease() }
-                .onSuccess { release ->
-                    _state.update {
-                        val hasUpdate = GitHubReleaseChecker.hasUpdate(
-                            release.versionCode,
-                            it.currentVersionCode
-                        )
-                        it.copy(
-                            latest = release,
-                            showUpdateDialog = hasUpdate,
-                            status = if (hasUpdate) {
-                                "发现新版本 ${release.versionName}（当前 ${it.currentVersionName}）"
-                            } else {
-                                "已是最新版本（${it.currentVersionName}）"
-                            }
-                        )
-                    }
-                }
-                .onFailure { error ->
-                    _state.update {
-                        // 网络受限时回退到上次成功获取的版本信息，至少让用户知道有无更新。
-                        val cached = it.latest
-                        val fallback = if (cached != null &&
-                            GitHubReleaseChecker.hasUpdate(cached.versionCode, it.currentVersionCode)
-                        ) {
-                            "连接 GitHub 失败，但上次检测到 ${cached.versionName} 可用。可手动访问 github.com/SCUT-HJM/awake/releases"
-                        } else {
-                            "检查失败：${error.message ?: "网络异常"}。可手动访问 github.com/SCUT-HJM/awake/releases"
-                        }
-                        it.copy(status = fallback)
-                    }
-                }
-            _state.update { it.copy(checking = false) }
+            try {
+                val releases = checker.fetchReleases(limit = 20)
+                    .filter { it.versionCode > 0 }
+                    .sortedByDescending { it.versionCode }
+                    .distinctBy { it.versionCode }
+                    .take(8)
+                if (releases.isEmpty()) throw IOException("没有可用的版本信息")
+                messages.saveReleases(releases, LocalDate.now())
+                _state.update { it.copy(recentReleases = releases) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _state.update { it.copy(checkFailed = true) }
+            } finally {
+                _state.update { it.copy(checking = false) }
+            }
         }
+    }
+
+    @Synchronized
+    fun markMessagesRead() {
+        val current = _state.value
+        val latest = current.availableRelease ?: return
+        if (!current.isUnread(latest)) return
+        messages.markReadThrough(latest.versionCode)
+        _state.update { it.copy(readThroughVersion = latest.versionCode) }
     }
 
     fun startDownload(release: GitHubRelease) {
-        if (_state.value.downloading) return
-        scope.launch {
-            _state.update {
-                it.copy(
-                    downloading = true,
-                    downloadProgress = 0f,
-                    showUpdateDialog = false,
-                    status = "正在准备下载 ${release.versionName} …"
-                )
-            }
-            // 订阅源推导出的地址可能是 404（asset 命名不一致），先探测，
-            // 无效时回落 API 取准确地址；两者都拿不到就提示改用浏览器。
-            val url = checker.resolveApkUrl(release)
-            if (url == null) {
-                _state.update {
-                    it.copy(
-                        downloading = false,
-                        status = "未找到可用的安装包地址，请在浏览器中打开 Releases 页面下载"
-                    )
-                }
-                return@launch
-            }
-            _state.update { it.copy(status = "正在下载 ${release.versionName} …") }
-            runCatching {
-                ApkUpdateSupport.downloadApk(
-                    context = appContext,
-                    url = url,
-                    expectedSha256 = release.apkSha256
-                ) { done, total ->
-                    if (total > 0) {
-                        _state.update { state ->
-                            state.copy(downloadProgress = (done.toFloat() / total).coerceIn(0f, 1f))
-                        }
-                    }
-                }
-            }.onSuccess { file ->
-                _state.update {
-                    it.copy(
-                        downloading = false,
-                        downloadProgress = 1f,
-                        downloadedRelease = release,
-                        downloadedFile = file,
-                        readyInstall = true,
-                        status = "下载完成，正在启动系统安装…"
-                    )
-                }
-                installDownloaded()
-            }.onFailure { error ->
-                _state.update {
-                    it.copy(
-                        downloading = false,
-                        status = "下载失败：${error.message ?: "网络异常"}。可改用浏览器下载"
-                    )
-                }
-            }
-        }
+        downloads.start(release)
     }
 
+    fun onAppForeground() {
+        appInForeground = true
+        downloads.restore()
+        if (_state.value.readyInstall) installDownloaded()
+    }
+
+    fun onAppBackground() {
+        appInForeground = false
+    }
+
+    @Synchronized
     fun installDownloaded() {
+        if (!appInForeground) return
         val current = _state.value
+        if (!current.readyInstall) return
         val file = current.downloadedFile ?: return
         if (!file.exists()) {
             _state.update { it.copy(readyInstall = false, status = "安装包不存在，请重新下载") }
             return
         }
+        downloads.consumeInstall()
         _state.update { it.copy(readyInstall = false) }
-        runCatching { ApkUpdateSupport.installApk(appContext, file) }
+        runCatching { launchInstaller(appContext, file) }
             .onSuccess {
                 _state.update { it.copy(status = "已启动系统安装：请在系统弹窗中确认") }
             }
@@ -211,55 +200,4 @@ class AppUpdateManager(
             }
     }
 
-    fun dismissUpdateDialog() {
-        _state.update { it.copy(showUpdateDialog = false) }
-    }
-
-    fun showUpdateDialog() {
-        _state.update { it.copy(showUpdateDialog = true) }
-    }
-
-    fun dismissMajorDialog() {
-        _state.update { it.copy(showMajorDialog = false) }
-    }
-
-    fun requestOpenUpdateScreen() {
-        _state.update { it.copy(showMajorDialog = false, openUpdateRequested = true) }
-    }
-
-    fun consumeOpenUpdateRequest() {
-        _state.update { it.copy(openUpdateRequested = false) }
-    }
-
-    private fun combinedNotes(
-        releases: List<GitHubRelease>,
-        currentTrain: Int,
-        currentVersionCode: Int,
-        latest: GitHubRelease
-    ): String {
-        val selected = releases
-            .filter { release ->
-                (majorTrain(release.versionName) ?: Int.MIN_VALUE) > currentTrain &&
-                    release.versionCode > currentVersionCode
-            }
-            .ifEmpty { listOf(latest) }
-        return selected.joinToString("\n\n") { release ->
-            "${release.versionName}\n${release.notes}"
-        }
-    }
-
-    private fun majorTrain(versionName: String): Int? {
-        // 例：1.1.0 -> 11，1.2.0 -> 12；1.1.x 的补丁都属于 11，不触发大版本提醒。
-        val match = Regex("""^v?(\d+)(?:\.(\d+))?""", RegexOption.IGNORE_CASE)
-            .find(versionName.trim()) ?: return null
-        val major = match.groupValues[1].toIntOrNull() ?: return null
-        val minor = match.groupValues[2].toIntOrNull() ?: 0
-        return major * 1000 + minor
-    }
-
-    private companion object {
-        const val PREFS_NAME = "awake_update_settings"
-        const val KEY_ACK_MAJOR_TRAIN = "acknowledged_major_train"
-        const val KEY_LAST_MAJOR_CHECK_DAY = "last_major_check_day"
-    }
 }

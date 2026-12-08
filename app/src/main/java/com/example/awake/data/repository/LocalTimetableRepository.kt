@@ -14,6 +14,13 @@ import com.example.awake.data.local.PeriodConfigEntity
 import com.example.awake.data.local.TimetableEntity
 import com.example.awake.domain.model.CourseIdentity
 import com.example.awake.domain.model.SchoolCode
+import com.example.awake.data.export.TimetableJson
+import com.example.awake.domain.usecase.ExamSessionSpec
+import com.example.awake.domain.usecase.LabSessionPlanner
+import com.example.awake.domain.usecase.SessionKind
+import com.example.awake.domain.usecase.displayPeriods
+import java.time.LocalDate
+import java.time.LocalTime
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -58,6 +65,14 @@ class LocalTimetableRepository(
     fun observeCourse(id: Long): Flow<CourseEntity?> = db.courseDao().observeCourse(id)
     suspend fun getAllSlots(timetableId: Long): List<CourseSlotEntity> = db.courseDao().getAllSlots(timetableId)
     fun observeSections(courseId: Long): Flow<List<CourseSectionEntity>> = db.courseDao().observeSections(courseId)
+    fun observeRelatedSessionSections(course: CourseEntity): Flow<List<CourseSectionEntity>> =
+        db.courseDao().observeRelatedSessionSections(
+            timetableId = course.timetableId,
+            courseId = course.id,
+            labKey = SessionKind.LAB.manualMasterKey(course.name, course.teacher),
+            examKey = SessionKind.EXAM.manualMasterKey(course.name, course.teacher)
+        )
+
     fun observeSlot(sectionId: Long): Flow<CourseSlotEntity?> = db.courseDao().observeSlot(sectionId)
     suspend fun getSlotOrNull(sectionId: Long): CourseSlotEntity? = db.courseDao().getSlot(sectionId)
     suspend fun getSectionOrNull(sectionId: Long): CourseSectionEntity? = db.courseDao().getSectionById(sectionId)
@@ -149,7 +164,22 @@ class LocalTimetableRepository(
         return value.copy(id = db.timetableDao().insert(value))
     }
 
-    suspend fun updateTimetable(timetable: TimetableEntity) = db.timetableDao().update(timetable)
+    suspend fun updateTimetable(timetable: TimetableEntity) = db.withTransaction {
+        val previous = getTimetable(timetable.id)
+        var totalWeeks = timetable.totalWeeks
+        if (previous.startDate != timetable.startDate || totalWeeks < previous.totalWeeks) {
+            val start = com.example.awake.data.widget.parseTimetableDate(timetable.startDate)
+            for (exam in db.courseDao().getExamSections(timetable.id)) {
+                val examDate = java.time.LocalDate.parse(exam.examDate)
+                val week = com.example.awake.domain.usecase.LabSessionPlanner.weekOf(start, examDate)
+                if (exam.rawWeekText != week.toString()) {
+                    updateSection(exam.copy(rawWeekText = week.toString()), setOf(week))
+                }
+                totalWeeks = maxOf(totalWeeks, week)
+            }
+        }
+        db.timetableDao().update(timetable.copy(totalWeeks = totalWeeks))
+    }
 
     /**
      * 同步前校验远端课表属主。已有属主必须学校/学号完全匹配；
@@ -193,9 +223,11 @@ class LocalTimetableRepository(
         val isLegacyTimetable = hasExistingCourses || timetable.lastSyncedAt != null
         val ownerRequired = !ownerBound && isLegacyTimetable
 
+        val existingRows = localContentRows(timetable.id)
+        val incomingRows = remoteContentRows(courses, sections, weeks)
         val hashes = TimetableContentHashes(
-            local = localContentHash(timetable.id),
-            remote = remoteContentHash(courses, sections, weeks)
+            local = TimetableSyncContent.hash(existingRows),
+            remote = TimetableSyncContent.hash(incomingRows)
         )
         // 直接核对当前新旧教务课程。旧版保存的整表指纹可能包含实验课，不用于判断差异。
         val contentRequired = isLegacyTimetable && hashes.local != hashes.remote
@@ -217,7 +249,11 @@ class LocalTimetableRepository(
                     ownerStudentIdMasked = maskedRemoteId,
                     ownerStudentName = remoteStudentName,
                     ownerSchoolCode = schoolCode,
-                    contentFingerprint = hashes.fingerprint
+                    contentFingerprint = hashes.fingerprint,
+                    timetableLabel = timetable.label,
+                    changes = if (contentRequired && !contentAccepted) {
+                        TimetableSyncContent.changes(existingRows, incomingRows)
+                    } else emptyList()
                 )
             )
         }
@@ -370,9 +406,13 @@ class LocalTimetableRepository(
         confirmation: TimetableSyncConfirmationRequest? = null,
         sessionStudentIdMasked: String? = null
     ) = db.withTransaction {
-        // 所有学校的教务同步都统一绑定/校验属主，避免新增学校时漏掉账号检查。
+        // 网络请求期间可能有新考试延长学期或用户调整了开学日，绑定属主时沿用最新元数据。
+        val current = getTimetable(timetable.id)
+        require(current.schoolCode == timetable.schoolCode && current.xnm == timetable.xnm && current.xqm == timetable.xqm) {
+            "课表所属学期已更改，请重新获取课表"
+        }
         val (ownerBound, hashes) = prepareRemoteSync(
-            timetable = timetable,
+            timetable = current,
             schoolCode = timetable.schoolCode,
             courses = courses,
             sections = sections,
@@ -409,7 +449,7 @@ class LocalTimetableRepository(
         }
         if (remapped.isNotEmpty()) db.courseDao().insertWeeks(remapped)
         // 替换完成后记录最新教务课程快照，保留原有数据库字段兼容旧版。
-        val confirmedLocalHash = localContentHash(timetable.id)
+        val confirmedLocalHash = TimetableSyncContent.hash(localContentRows(timetable.id))
         db.timetableDao().update(
             ownerBound.copy(
                 lastSyncedAt = System.currentTimeMillis(),
@@ -419,61 +459,59 @@ class LocalTimetableRepository(
         )
     }
 
-    private suspend fun localContentHash(timetableId: Long): String {
+    private suspend fun localContentRows(timetableId: Long): List<TimetableContentRow> {
         val masters = db.courseDao().getAllMasters(timetableId).associateBy { it.id }
-        return TimetableSyncContent.hash(
-            db.courseDao().getAllSectionsRaw(timetableId).mapNotNull { section ->
-                val master = masters[section.courseId] ?: return@mapNotNull null
-                TimetableContentRow(
-                    source = master.source,
-                    remoteKey = section.remoteKey,
-                    name = master.name,
-                    teacher = section.teacher.ifBlank { master.teacher },
-                    room = section.room,
-                    dayOfWeek = section.dayOfWeek,
-                    startPeriod = section.startPeriod,
-                    endPeriod = section.endPeriod,
-                    weeks = db.courseDao().getWeeks(section.id).mapTo(mutableSetOf()) { it.weekNumber },
-                    locked = section.locked
-                )
-            }
-        )
+        return db.courseDao().getAllSectionsRaw(timetableId).mapNotNull { section ->
+            val master = masters[section.courseId] ?: return@mapNotNull null
+            TimetableContentRow(
+                source = master.source,
+                remoteKey = section.remoteKey,
+                name = master.name,
+                teacher = section.teacher.ifBlank { master.teacher },
+                room = section.room,
+                dayOfWeek = section.dayOfWeek,
+                startPeriod = section.startPeriod,
+                endPeriod = section.endPeriod,
+                weeks = db.courseDao().getWeeks(section.id).mapTo(mutableSetOf()) { it.weekNumber },
+                locked = section.locked,
+                className = master.className.orEmpty()
+            )
+        }
     }
 
-    private fun remoteContentHash(
+    private fun remoteContentRows(
         courses: List<CourseEntity>,
         sections: List<CourseSectionEntity>,
         weeks: List<CourseWeekEntity>
-    ): String {
+    ): List<TimetableContentRow> {
         val masterByIndex = courses.withIndex().associate { (index, course) -> index to course }
         val weeksBySectionIndex: Map<Long, List<Int>> =
             weeks.groupBy({ it.sectionId }, { it.weekNumber })
-        return TimetableSyncContent.hash(
-            sections.mapIndexedNotNull { index, section ->
-                val master = masterByIndex[section.courseId.toInt()] ?: return@mapIndexedNotNull null
-                TimetableContentRow(
-                    source = master.source,
-                    remoteKey = section.remoteKey,
-                    name = master.name,
-                    teacher = section.teacher.ifBlank { master.teacher },
-                    room = section.room,
-                    dayOfWeek = section.dayOfWeek,
-                    startPeriod = section.startPeriod,
-                    endPeriod = section.endPeriod,
-                    weeks = weeksBySectionIndex[index.toLong()].orEmpty().toSet(),
-                    locked = section.locked
-                )
-            }
-        )
+        return sections.mapIndexedNotNull { index, section ->
+            val master = masterByIndex[section.courseId.toInt()] ?: return@mapIndexedNotNull null
+            TimetableContentRow(
+                source = master.source,
+                remoteKey = section.remoteKey,
+                name = master.name,
+                teacher = section.teacher.ifBlank { master.teacher },
+                room = section.room,
+                dayOfWeek = section.dayOfWeek,
+                startPeriod = section.startPeriod,
+                endPeriod = section.endPeriod,
+                weeks = weeksBySectionIndex[index.toLong()].orEmpty().toSet(),
+                locked = section.locked,
+                className = master.className.orEmpty()
+            )
+        }
     }
 
     // ---- JSON 分享导出 / 导入 ----
 
     /** 导出当前课表完整 JSON：学期元数据 + 全部主课程与时段（含周次、颜色）。 */
-    suspend fun exportTimetableJson(timetableId: Long): String? {
-        val timetable = db.timetableDao().getById(timetableId) ?: return null
+    suspend fun exportTimetableJson(timetableId: Long): String? = db.withTransaction {
+        val timetable = db.timetableDao().getById(timetableId) ?: return@withTransaction null
         val masters = db.courseDao().getAllMasters(timetableId)
-        val meta = com.example.awake.data.export.TimetableJson.JsonTimetableMeta(
+        val meta = TimetableJson.JsonTimetableMeta(
             label = timetable.label,
             xnm = timetable.xnm,
             xqm = timetable.xqm,
@@ -482,16 +520,24 @@ class LocalTimetableRepository(
         )
         val courses = masters.map { master ->
             val sections = db.courseDao().getSections(master.id).map { section ->
-                com.example.awake.data.export.TimetableJson.JsonSection(
+                TimetableJson.JsonSection(
                     dayOfWeek = section.dayOfWeek,
                     startPeriod = section.startPeriod,
                     endPeriod = section.endPeriod,
                     room = section.room,
                     teacher = section.teacher,
-                    rawWeekText = section.rawWeekText
+                    rawWeekText = section.rawWeekText,
+                    exam = section.examDate?.let { date ->
+                        ExamSessionSpec(
+                            LocalDate.parse(date),
+                            LocalTime.parse(section.exactStartTime),
+                            LocalTime.parse(section.exactEndTime),
+                            section.room
+                        )
+                    }
                 )
             }
-            com.example.awake.data.export.TimetableJson.JsonCourse(
+            TimetableJson.JsonCourse(
                 source = master.source,
                 name = master.name,
                 teacher = master.teacher,
@@ -504,7 +550,7 @@ class LocalTimetableRepository(
                 sections = sections
             )
         }
-        return com.example.awake.data.export.TimetableJson.toString(meta, courses)
+        TimetableJson.toString(meta, courses)
     }
 
     /**
@@ -539,55 +585,62 @@ class LocalTimetableRepository(
      */
     suspend fun importTimetableFromJson(
         profileId: Long,
-        data: com.example.awake.data.export.TimetableJson.JsonTimetableData,
+        data: TimetableJson.JsonTimetableData,
         overrideTargetId: Long? = null
-    ): TimetableEntity {
-        val timetable: TimetableEntity
-        var originalMeta: TimetableEntity? = null
-        if (overrideTargetId != null) {
-            val target = getTimetableOrNull(overrideTargetId) ?: error("要覆盖的课表不存在")
-            originalMeta = target
-            timetable = target.copy(
-                label = data.meta.label,
-                xnm = data.meta.xnm,
-                xqm = data.meta.xqm,
-                startDate = data.meta.startDate,
-                totalWeeks = data.meta.totalWeeks
-            ).also { updateTimetable(it) }
+    ): TimetableEntity = db.withTransaction {
+        val target = if (overrideTargetId != null) {
+            getTimetableOrNull(overrideTargetId) ?: error("要覆盖的课表不存在")
         } else {
-            timetable = createTimetable(profileId, data.meta.xnm, data.meta.xqm, data.meta.label).copy(
-                startDate = data.meta.startDate,
-                totalWeeks = data.meta.totalWeeks
-            ).also { updateTimetable(it) }
+            createTimetable(profileId, data.meta.xnm, data.meta.xqm, data.meta.label)
         }
-        try {
-            val (courses, sections, weeks) = buildJsonEntities(timetable, data)
-            replaceAllCourses(timetable, courses, sections, weeks)
-        } catch (error: Throwable) {
-            originalMeta?.let { updateTimetable(it) }
-            throw error
-        }
-        return timetable
+        val timetable = target.copy(
+            label = data.meta.label,
+            xnm = data.meta.xnm,
+            xqm = data.meta.xqm,
+            startDate = data.suggestedStartDate,
+            totalWeeks = data.meta.totalWeeks
+        )
+        val (courses, sections, weeks) = buildJsonEntities(timetable, data)
+        replaceAllCourses(timetable, courses, sections, weeks)
+        val lastExamWeek = sections.filter { it.examDate != null }.maxOfOrNull { it.rawWeekText.toInt() } ?: 0
+        timetable.copy(totalWeeks = maxOf(timetable.totalWeeks, lastExamWeek)).also { db.timetableDao().update(it) }
     }
 
-    private fun buildJsonEntities(
+    private suspend fun buildJsonEntities(
         timetable: TimetableEntity,
-        data: com.example.awake.data.export.TimetableJson.JsonTimetableData
+        data: TimetableJson.JsonTimetableData
     ): Triple<List<CourseEntity>, List<CourseSectionEntity>, List<CourseWeekEntity>> {
         val courses = mutableListOf<CourseEntity>()
         val sections = mutableListOf<CourseSectionEntity>()
         val weeks = mutableListOf<CourseWeekEntity>()
         val usedColors = mutableListOf<Int>()
-        data.courses.forEach { jsonCourse ->
-            val index = courses.size
-            val color = jsonCourse.color
-                ?.takeIf { it != 0 }
-                ?: com.example.awake.domain.model.pickNewCourseColor(usedColors)
+        val periods = getPeriodConfigsFor(timetable)
+        val termStart = com.example.awake.data.widget.parseTimetableDate(timetable.startDate)
+        // 同一门教务课程也可能在分享文本中附带考试。独立的手动课程可以跨教务同步保留。
+        val groups = data.courses.flatMap { incoming ->
+            val color = incoming.color?.takeIf { it != 0 } ?: com.example.awake.domain.model.pickNewCourseColor(usedColors)
             usedColors += color
+            val course = incoming.copy(color = color)
+            val (exams, regular) = course.sections.partition { it.exam != null }
+            buildList {
+                if (regular.isNotEmpty()) add(course.copy(sections = regular))
+                if (exams.isNotEmpty()) {
+                    if (course.source == "MANUAL" && regular.isEmpty()) {
+                        add(course)
+                    } else {
+                        add(course.copy(source = "MANUAL", name = SessionKind.EXAM.courseName(course.name),
+                            className = null, sections = exams))
+                    }
+                }
+            }
+        }.groupBy { CourseIdentity.masterKey(it.source, it.name, it.className, it.teacher) }
+        groups.forEach { (masterKey, copies) ->
+            val jsonCourse = copies.first()
+            val index = courses.size
             courses += CourseEntity(
                 timetableId = timetable.id,
                 source = jsonCourse.source,
-                remoteKey = CourseIdentity.masterKey(jsonCourse.source, jsonCourse.name, jsonCourse.className, jsonCourse.teacher),
+                remoteKey = masterKey,
                 name = jsonCourse.name,
                 teacher = jsonCourse.teacher,
                 credits = jsonCourse.credits,
@@ -595,26 +648,36 @@ class LocalTimetableRepository(
                 courseType = jsonCourse.courseType,
                 assessment = jsonCourse.assessment,
                 className = jsonCourse.className,
-                color = color
+                color = requireNotNull(jsonCourse.color)
             )
-            jsonCourse.sections.forEach { jsonSection ->
+            val examTimes = mutableSetOf<Triple<LocalDate, LocalTime, LocalTime>>()
+            for (jsonSection in copies.flatMap { it.sections }) {
                 val sectionIndex = sections.size
+                val exam = jsonSection.exam
+                if (exam != null && !examTimes.add(Triple(exam.date, exam.startTime, exam.endTime))) continue
+                val range = exam?.displayPeriods(periods) ?: (jsonSection.startPeriod..jsonSection.endPeriod)
+                val weekText = exam?.let { LabSessionPlanner.weekOf(termStart, it.date).toString() } ?: jsonSection.rawWeekText
                 sections += CourseSectionEntity(
                     courseId = index.toLong(),
                     source = jsonCourse.source,
-                    remoteKey = CourseIdentity.sectionKey(
+                    remoteKey = if (exam != null) {
+                        CourseIdentity.examKey(exam.date.toString(), exam.startTime.toString(), exam.endTime.toString())
+                    } else CourseIdentity.sectionKey(
                         jsonCourse.source, jsonCourse.name, jsonSection.teacher, jsonSection.room,
                         jsonSection.dayOfWeek, "${jsonSection.startPeriod}-${jsonSection.endPeriod}",
                         jsonSection.rawWeekText, jsonCourse.className
                     ),
-                    dayOfWeek = jsonSection.dayOfWeek,
-                    startPeriod = jsonSection.startPeriod,
-                    endPeriod = jsonSection.endPeriod,
+                    dayOfWeek = exam?.date?.dayOfWeek?.value ?: jsonSection.dayOfWeek,
+                    startPeriod = range.first,
+                    endPeriod = range.last,
                     room = jsonSection.room,
                     teacher = jsonSection.teacher,
-                    rawWeekText = jsonSection.rawWeekText
+                    rawWeekText = weekText,
+                    examDate = exam?.date?.toString(),
+                    exactStartTime = exam?.startTime?.toString(),
+                    exactEndTime = exam?.endTime?.toString()
                 )
-                val parsed = com.example.awake.domain.parser.WeekExpressionParser.parse(jsonSection.rawWeekText, maxWeek = 60)
+                val parsed = com.example.awake.domain.parser.WeekExpressionParser.parse(weekText, maxWeek = 60)
                 parsed.weeks.forEach { weeks += CourseWeekEntity(sectionIndex.toLong(), it) }
             }
         }

@@ -116,7 +116,7 @@ class LabSessionEditorScreenTest {
         compose.onNodeWithText("第 1 组").assertExists()
         // 默认沿用原课第一个时段的节次，并显示该课表的节次时间。
         compose.onNodeWithText("第 1 节 08:50").assertExists()
-        compose.onNodeWithText("第 4 节 11:30").assertExists()
+        compose.onNodeWithText("第 4 节 12:15").assertExists()
         compose.onNodeWithText("点击选择日期").assertExists()
     }
 

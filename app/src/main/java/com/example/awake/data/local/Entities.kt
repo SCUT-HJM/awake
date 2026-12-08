@@ -87,7 +87,10 @@ data class CourseSectionEntity(
     val teacher: String = "",
     val rawWeekText: String = "",
     /** 手动编辑过的时段打标，未来差量同步据此跳过，避免无提示覆盖。 */
-    val locked: Boolean = false
+    val locked: Boolean = false,
+    val exactStartTime: String? = null,
+    val exactEndTime: String? = null,
+    val examDate: String? = null
 )
 
 /** 周次关系挂在时段上：同一门课不同时段可以有不同周次。 */
@@ -116,7 +119,10 @@ data class CourseSlotEntity(
     val endPeriod: Int,
     val color: Int,
     val rawWeekText: String,
-    val locked: Boolean = false
+    val locked: Boolean = false,
+    val exactStartTime: String? = null,
+    val exactEndTime: String? = null,
+    val examDate: String? = null
 )
 
 /**

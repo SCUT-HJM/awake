@@ -2,6 +2,7 @@ package com.example.awake.ui.importterm
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.awake.data.export.TimetableJson
 import com.example.awake.data.local.JnuCampus
 import com.example.awake.data.local.PeriodConfigScopes
 import com.example.awake.data.local.TimetableEntity
@@ -219,8 +220,11 @@ class TermImportViewModel(
         val selectedYear = preferredYear?.xnm
         val selectedSemester = preferredYear?.semesters?.firstOrNull()?.xqm
         val school = _uiState.value.selectedSchool
-        val terms = normalized.flatMap { year -> year.semesters.map { semester -> year.toImportTermOption(semester, false, school) } }
-        _uiState.value = _uiState.value.copy(academicYears = normalized, selectedAcademicYear = selectedYear, selectedSemester = selectedSemester, terms = terms, loadingAcademicYears = false, status = "已读取 ${normalized.size} 个学年，可选择后获取课程")
+        val staged = _uiState.value.terms.filter { it.selected }
+        val fetched = normalized.flatMap { year -> year.semesters.map { semester -> year.toImportTermOption(semester, false, school) } }
+        // 学年刷新可能在用户暂存 JSON 或空课表后才返回，保留已核对的名称、日期和课程选择。
+        val terms = (staged + fetched).distinctBy { it.key }
+        _uiState.value = _uiState.value.copy(academicYears = normalized, selectedAcademicYear = selectedYear, selectedSemester = selectedSemester, terms = terms, loadingAcademicYears = false)
     }
 
     /** 读取真实学年/学期，并自动重试；失败时保留已有缓存和兜底选项。 */
@@ -232,10 +236,8 @@ class TermImportViewModel(
             _uiState.value = _uiState.value.copy(
                 loadingAcademicYears = true,
                 sessionStatus = SessionUiStatus.CHECKING,
-                sessionDetail = null,
-                status = "正在检查教务会话并读取学年列表…"
+                sessionDetail = null
             )
-            var lastError: Throwable? = null
             repeat(3) { attempt ->
                 try {
                     val school = _uiState.value.selectedSchool
@@ -246,19 +248,16 @@ class TermImportViewModel(
                     _uiState.value = _uiState.value.copy(
                         loadingAcademicYears = false,
                         sessionStatus = SessionUiStatus.AVAILABLE,
-                        sessionDetail = sessionSummary(sessions),
-                        status = if (years.isEmpty()) "教务系统暂未返回可用学年，请点击刷新重试" else "已读取 ${years.size} 个学年，可选择后获取课程"
+                        sessionDetail = sessionSummary(sessions)
                     )
                     return@launch
                 } catch (error: Throwable) {
-                    lastError = error
                     val uiStatus = sessionStatusFor(error)
                     _uiState.value = _uiState.value.copy(
                         sessionStatus = uiStatus,
                         sessionDetail = error.message
                     )
                     if (attempt < 2) {
-                        _uiState.value = _uiState.value.copy(status = "读取失败，${attempt + 1} 秒后自动重试（${attempt + 1}/2）…")
                         delay((attempt + 1) * 1000L)
                         if (_uiState.value.selectedSchool == SchoolCode.JNU) {
                             withContext(Dispatchers.IO) { jnuAuth.refreshFromCookieManager() }
@@ -266,15 +265,7 @@ class TermImportViewModel(
                     }
                 }
             }
-            _uiState.value = _uiState.value.copy(
-                loadingAcademicYears = false,
-                status = when (sessionStatusFor(lastError)) {
-                    SessionUiStatus.UNAVAILABLE -> "教务会话已失效，请重新登录后再试"
-                    SessionUiStatus.NETWORK_ERROR -> "网络暂时不可用，已保留当前数据；请检查网络后刷新"
-                    SessionUiStatus.SERVER_ERROR -> "教务系统暂时不可用，已保留当前数据；请稍后刷新"
-                    else -> "暂时无法读取教务系统的学年列表，请点击刷新重试"
-                }
-            )
+            _uiState.value = _uiState.value.copy(loadingAcademicYears = false)
         }
     }
 
@@ -341,7 +332,10 @@ class TermImportViewModel(
     /** 获取当前学年/学期的真实课程；仅选中目标学期，不影响已加入的其他学期。 */
     fun previewSelectedTerm() {
         val state = _uiState.value
-        val key = state.terms.firstOrNull { it.xnm == state.selectedAcademicYear && it.xqm == state.selectedSemester }?.key
+        val key = state.terms.firstOrNull {
+            it.builtIn && it.school == state.selectedSchool &&
+                it.xnm == state.selectedAcademicYear && it.xqm == state.selectedSemester
+        }?.key
         if (key == null) {
             _uiState.value = state.copy(status = "请先选择有效的学年和学期")
             return
@@ -394,9 +388,14 @@ class TermImportViewModel(
                         }
                         _uiState.value = _uiState.value.copy(
                             previewingTermKey = null,
+                            focusedTermKey = key,
                             status = status,
                             terms = _uiState.value.terms.map {
-                                if (it.key == key) it.copy(selected = true, courses = courses, previewed = true, previewError = null) else it
+                                when {
+                                    it.key == key -> it.copy(selected = true, courses = courses, previewed = true, previewError = null)
+                                    importMode == ImportMode.OVERWRITE -> it.copy(selected = false)
+                                    else -> it
+                                }
                             }
                         )
                     }
@@ -546,13 +545,19 @@ class TermImportViewModel(
     fun removeCustomTerm(key: String) {
         if (_uiState.value.busy) return
         jsonPayloads.remove(key)
-        val remaining = _uiState.value.terms.filterNot { it.key == key }
+        val remaining = _uiState.value.terms.mapNotNull {
+            when {
+                it.key != key -> it
+                it.builtIn -> it.copy(selected = false, courses = emptyList(), previewed = false, previewError = null)
+                else -> null
+            }
+        }
         val nextFocus = if (_uiState.value.focusedTermKey == key) {
             remaining.filter { it.selected }.lastOrNull()?.key
         } else {
             _uiState.value.focusedTermKey
         }
-        _uiState.value = _uiState.value.copy(terms = remaining, focusedTermKey = nextFocus)
+        _uiState.value = _uiState.value.copy(terms = remaining, focusedTermKey = nextFocus, status = "已移除暂存课表")
     }
 
     fun import(onDone: () -> Unit) {
@@ -659,13 +664,12 @@ class TermImportViewModel(
                             term.isJson -> {
                                 // JSON 暂存项：从本地解析结果落库，不访问教务网络。
                                 val data = jsonPayloads[term.key] ?: error("JSON 课表数据已失效，请重新粘贴")
-                                val selectedIndices = term.courses
+                                val selectedKeys = term.courses
                                     .filter { it.selected }
-                                    .mapNotNull { it.remoteKey.removePrefix("json-course-").toIntOrNull() }
-                                    .toSet()
+                                    .mapTo(mutableSetOf()) { it.remoteKey }
                                 val filtered = data.copy(
                                     meta = data.meta.copy(label = term.label, startDate = term.startDate),
-                                    courses = data.courses.filterIndexed { index, _ -> index in selectedIndices }
+                                    courses = data.selectedJsonCourses(selectedKeys)
                                 )
                                 local.importTimetableFromJson(
                                     profileId = profile.id,
@@ -706,14 +710,14 @@ class TermImportViewModel(
                                     school = term.school,
                                     campusCode = jnuCampus?.name ?: "",
                                     // 只恢复当前等待核对的学期，后续学期仍需各自检查。
-                                    confirmation = confirmation.takeIf { term.key == queue.first().key }
+                                    confirmation = confirmation.takeIf { term.key == queue.first().key },
+                                    startDate = term.startDate
                                 ).timetable.also { importedResult ->
                                     // 导入过程中仓库可能已绑定属主并写入同步指纹；
                                     // 必须基于落库后的最新实体更新展示元数据。
                                     val synced = local.getTimetable(importedResult.id)
                                     var updated = synced.copy(
-                                            label = if (policy == ExistingTimetablePolicy.OVERWRITE) term.label else importedResult.label,
-                                            startDate = term.startDate
+                                            label = if (policy == ExistingTimetablePolicy.OVERWRITE) term.label else importedResult.label
                                         )
                                     jnuCampus?.let { campus ->
                                         updated = updated.copy(campusCode = campus.name)
@@ -857,21 +861,7 @@ class TermImportViewModel(
                 runCatching {
                     val data = com.example.awake.data.export.TimetableJson.parse(raw)
                     val key = "json-${System.currentTimeMillis()}"
-                    val courses = data.courses.mapIndexed { index, course ->
-                        ImportCourseOption(
-                            remoteKey = "json-course-$index",
-                            name = course.name.ifBlank { "未命名课程" },
-                            day = course.sections.firstOrNull()?.dayOfWeek ?: 1,
-                            periodText = course.sections.firstOrNull()?.let { "${it.startPeriod}-${it.endPeriod}" } ?: "",
-                            subtitle = buildList {
-                                if (course.teacher.isNotBlank()) add(course.teacher)
-                                if (course.sections.size > 1) add("${course.sections.size} 个时段") else add("1 个时段")
-                            }.joinToString(" · "),
-                            selected = true,
-                            // JSON 分享格式里每条就是一门主课程，按索引即可保证“门”数统计唯一。
-                            masterKey = "json-course-$index"
-                        )
-                    }
+                    val courses = data.jsonImportOptions()
                     val option = ImportTermOption(
                         key = key,
                         xnm = data.meta.xnm,
@@ -879,7 +869,7 @@ class TermImportViewModel(
                         title = data.meta.label,
                         subtitle = "JSON 导入 · ${data.courses.size} 门课程",
                         label = data.meta.label,
-                        startDate = data.meta.startDate ?: mondayOnOrAfter(LocalDate.now()).toString(),
+                        startDate = data.suggestedStartDate ?: mondayOnOrAfter(LocalDate.now()).toString(),
                         selected = true,
                         builtIn = false,
                         courses = courses,
@@ -1036,6 +1026,37 @@ private fun ScutCourseDto.toImportOption(): ImportCourseOption = ImportCourseOpt
     selected = day in 1..7,
     masterKey = com.example.awake.domain.model.CourseIdentity.masterKey(source, name, className, teacher)
 )
+
+/** 常规时段以课程为单位勾选，考试按日期和实际起止时刻分别勾选。 */
+private fun TimetableJson.JsonSection.selectionKey(courseIndex: Int): String {
+    val courseKey = "json-course-$courseIndex"
+    return exam?.let { "$courseKey/${it.date}/${it.startTime}/${it.endTime}" } ?: courseKey
+}
+
+internal fun TimetableJson.JsonTimetableData.jsonImportOptions(): List<ImportCourseOption> =
+    courses.flatMapIndexed { index, course ->
+        course.sections.groupBy { it.selectionKey(index) }.map { (key, sections) ->
+            val first = sections.first()
+            val exam = first.exam
+            val time = if (exam == null) "${first.startPeriod}-${first.endPeriod}" else "${exam.startTime}–${exam.endTime}"
+            val subtitle = buildList {
+                if (exam == null) {
+                    if (course.teacher.isNotBlank()) add(course.teacher)
+                    add("${sections.size} 个时段")
+                } else {
+                    add("考试 ${exam.date} $time")
+                    if (first.room.isNotBlank()) add(first.room)
+                }
+            }.joinToString(" · ")
+            ImportCourseOption(key, course.name, first.dayOfWeek, time, subtitle, masterKey = "json-course-$index")
+        }
+    }
+
+internal fun TimetableJson.JsonTimetableData.selectedJsonCourses(keys: Set<String>): List<TimetableJson.JsonCourse> =
+    courses.mapIndexedNotNull { index, course ->
+        val sections = course.sections.filter { it.selectionKey(index) in keys }
+        if (sections.isEmpty()) null else course.copy(sections = sections)
+    }
 
 private fun firstPeriod(text: String): Int = Regex("\\d+").find(text)?.value?.toIntOrNull() ?: 99
 

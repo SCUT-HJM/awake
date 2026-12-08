@@ -36,19 +36,6 @@ class GitHubReleaseChecker(
     private val repo: String = GitHubReleaseChecker.DEFAULT_REPO,
     private val client: OkHttpClient = GitHubReleaseChecker.defaultClient()
 ) {
-    /** 拉取最新正式 Release；网络或解析失败时抛 IOException。 */
-    @Throws(IOException::class)
-    fun fetchLatestRelease(): GitHubRelease {
-        // 优先订阅源：不消耗 API 配额，避免共享出口 IP 被限流时无法检查更新。
-        return runCatching { fetchLatestReleaseFromAtom() }
-            .getOrElse { atomError ->
-                runCatching { fetchLatestReleaseFromApi() }
-                    .getOrElse { apiError ->
-                        throw IOException(describeFailure(apiError, atomError))
-                    }
-            }
-    }
-
     /**
      * 确认可用的 APK 下载地址。
      *
@@ -87,46 +74,10 @@ class GitHubReleaseChecker(
         }
     }
 
-    /**
-     * 从 Releases 订阅源取版本号最大的正式 Release。
-     *
-     * 订阅源条目的排列顺序不保证严格按时间倒序（实测出现过较新版本排在后面），
-     * 因此按正文里的 versionCode 取最大值，而不是直接取第一条。
-     */
-    @Throws(IOException::class)
-    fun fetchLatestReleaseFromAtom(): GitHubRelease {
-        val request = Request.Builder()
-            .url("https://github.com/$repo/releases.atom")
-            .header("Accept", "application/atom+xml")
-            .header("User-Agent", "Awake-Android")
-            .build()
-        client.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw IOException("Releases 订阅源返回 ${response.code}")
-            }
-            val releases = parseAtomFeed(text)
-            if (releases.isEmpty()) throw IOException("Releases 订阅源中没有可用版本")
-            return releases.filter { it.versionCode > 0 }.maxByOrNull { it.versionCode }
-                ?: releases.first()
-        }
-    }
-
-    private fun describeFailure(apiError: Throwable, atomError: Throwable): String {
-        val apiMessage = apiError.message.orEmpty()
-        val rateLimited = apiMessage.contains("403") && apiMessage.contains("rate limit", ignoreCase = true) ||
-            apiMessage.contains("429")
-        return if (rateLimited) {
-            "GitHub 接口请求过于频繁，备用通道也不可用（${atomError.message ?: "网络异常"}）"
-        } else {
-            apiMessage.ifBlank { atomError.message ?: "网络异常" }
-        }
-    }
-
-    /** 拉取最近的正式 Release 列表，用于汇总跨版本更新说明。 */
+    /** 拉取近期发布，用于展示更新消息。 */
     @Throws(IOException::class)
     fun fetchReleases(limit: Int = 100): List<GitHubRelease> {
-        // 同样优先订阅源，避免大版本说明聚合额外消耗 API 配额。
+        // 优先订阅源，减少 API 请求。
         return runCatching { fetchReleasesFromAtom() }
             .getOrElse {
                 fetchReleasesFromApi(limit)
@@ -145,7 +96,7 @@ class GitHubReleaseChecker(
             if (!response.isSuccessful) {
                 throw IOException("Releases 订阅源返回 ${response.code}")
             }
-            val releases = parseAtomFeed(text)
+            val releases = parseAtomFeed(text).filter { it.versionCode > 0 }
             if (releases.isEmpty()) throw IOException("Releases 订阅源中没有可用版本")
             return releases
         }
@@ -166,7 +117,7 @@ class GitHubReleaseChecker(
             val array = JSONArray(text)
             return (0 until array.length())
                 .mapNotNull { index -> array.optJSONObject(index) }
-                .filterNot { it.optBoolean("prerelease") }
+                .filterNot { it.optBoolean("prerelease") || it.optBoolean("draft") }
                 .map(::parseRelease)
         }
     }
@@ -271,10 +222,18 @@ class GitHubReleaseChecker(
         /** 订阅源里的 content 是 HTML 转义后的发布说明，先还原再转纯文本。 */
         private fun htmlToText(html: String): String = unescapeHtml(html)
             .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("""(?i)<h([1-4])\b[^>]*>""")) { heading ->
+                "\n" + "#".repeat(heading.groupValues[1].toInt()) + " "
+            }
+            .replace(Regex("""(?i)<li\b[^>]*>"""), "\n- ")
             .replace(Regex("(?i)</(p|li|h1|h2|h3|h4|div|ul|ol|tr)>"), "\n")
             .replace(Regex("<[^>]+>"), "")
             .lines()
-            .joinToString("\n") { it.trim() }
+            .joinToString("\n") { line ->
+                val trimmed = line.trim()
+                val content = trimmed.trimStart('#', '-', ' ')
+                if (METADATA_LINE.containsMatchIn(content)) content else trimmed
+            }
             .replace(Regex("\n{3,}"), "\n\n")
             .trim()
 

@@ -23,13 +23,13 @@ public class CourseDBHelper extends SQLiteOpenHelper {
 
     public static synchronized CourseDBHelper getInstance(Context context) {
         if (instance == null) {
-            instance = new CourseDBHelper(context.getApplicationContext());
+            instance = new CourseDBHelper(context.getApplicationContext(), DB_NAME);
         }
         return instance;
     }
 
-    private CourseDBHelper(Context context) {
-        super(context, DB_NAME, null, DB_VERSION);
+    CourseDBHelper(Context context, String databaseName) {
+        super(context, databaseName, null, DB_VERSION);
     }
 
     @Override

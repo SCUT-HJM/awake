@@ -56,6 +56,7 @@ interface CourseDao {
         """SELECT s.id AS sectionId, c.id AS courseId, c.timetableId AS timetableId, s.source AS source,
            c.name AS name, CASE WHEN s.teacher != '' THEN s.teacher ELSE c.teacher END AS teacher,
            s.room AS room, s.dayOfWeek AS dayOfWeek, s.startPeriod AS startPeriod, s.endPeriod AS endPeriod,
+           s.exactStartTime AS exactStartTime, s.exactEndTime AS exactEndTime, s.examDate AS examDate,
            c.color AS color, s.rawWeekText AS rawWeekText, s.locked AS locked
            FROM course_sections s JOIN courses c ON c.id = s.courseId
            WHERE c.timetableId = :timetableId AND EXISTS (SELECT 1 FROM course_weeks w WHERE w.sectionId = s.id AND w.weekNumber = :week)
@@ -68,6 +69,7 @@ interface CourseDao {
         """SELECT s.id AS sectionId, c.id AS courseId, c.timetableId AS timetableId, s.source AS source,
            c.name AS name, CASE WHEN s.teacher != '' THEN s.teacher ELSE c.teacher END AS teacher,
            s.room AS room, s.dayOfWeek AS dayOfWeek, s.startPeriod AS startPeriod, s.endPeriod AS endPeriod,
+           s.exactStartTime AS exactStartTime, s.exactEndTime AS exactEndTime, s.examDate AS examDate,
            c.color AS color, s.rawWeekText AS rawWeekText, s.locked AS locked
            FROM course_sections s JOIN courses c ON c.id = s.courseId
            WHERE c.timetableId = :timetableId AND EXISTS (SELECT 1 FROM course_weeks w WHERE w.sectionId = s.id AND w.weekNumber >= :week)
@@ -79,6 +81,7 @@ interface CourseDao {
         """SELECT s.id AS sectionId, c.id AS courseId, c.timetableId AS timetableId, s.source AS source,
            c.name AS name, CASE WHEN s.teacher != '' THEN s.teacher ELSE c.teacher END AS teacher,
            s.room AS room, s.dayOfWeek AS dayOfWeek, s.startPeriod AS startPeriod, s.endPeriod AS endPeriod,
+           s.exactStartTime AS exactStartTime, s.exactEndTime AS exactEndTime, s.examDate AS examDate,
            c.color AS color, s.rawWeekText AS rawWeekText, s.locked AS locked
            FROM course_sections s JOIN courses c ON c.id = s.courseId
            WHERE c.timetableId = :timetableId ORDER BY s.dayOfWeek, s.startPeriod, c.name"""
@@ -89,6 +92,7 @@ interface CourseDao {
         """SELECT s.id AS sectionId, c.id AS courseId, c.timetableId AS timetableId, s.source AS source,
            c.name AS name, CASE WHEN s.teacher != '' THEN s.teacher ELSE c.teacher END AS teacher,
            s.room AS room, s.dayOfWeek AS dayOfWeek, s.startPeriod AS startPeriod, s.endPeriod AS endPeriod,
+           s.exactStartTime AS exactStartTime, s.exactEndTime AS exactEndTime, s.examDate AS examDate,
            c.color AS color, s.rawWeekText AS rawWeekText, s.locked AS locked
            FROM course_sections s JOIN courses c ON c.id = s.courseId
            WHERE s.id = :sectionId LIMIT 1"""
@@ -99,6 +103,7 @@ interface CourseDao {
         """SELECT s.id AS sectionId, c.id AS courseId, c.timetableId AS timetableId, s.source AS source,
            c.name AS name, CASE WHEN s.teacher != '' THEN s.teacher ELSE c.teacher END AS teacher,
            s.room AS room, s.dayOfWeek AS dayOfWeek, s.startPeriod AS startPeriod, s.endPeriod AS endPeriod,
+           s.exactStartTime AS exactStartTime, s.exactEndTime AS exactEndTime, s.examDate AS examDate,
            c.color AS color, s.rawWeekText AS rawWeekText, s.locked AS locked
            FROM course_sections s JOIN courses c ON c.id = s.courseId
            WHERE s.id = :sectionId LIMIT 1"""
@@ -108,6 +113,22 @@ interface CourseDao {
     // ---- 时段原始行 ----
     @Query("SELECT * FROM course_sections WHERE courseId = :courseId ORDER BY dayOfWeek, startPeriod")
     fun observeSections(courseId: Long): Flow<List<CourseSectionEntity>>
+
+    @Query("""
+        SELECT s.* FROM course_sections s JOIN courses c ON c.id = s.courseId
+        WHERE c.timetableId = :timetableId AND c.id != :courseId AND c.source = 'MANUAL'
+          AND ((c.remoteKey = :labKey AND s.examDate IS NULL)
+            OR (c.remoteKey = :examKey AND s.examDate IS NOT NULL))
+        ORDER BY (SELECT MIN(w.weekNumber) FROM course_weeks w WHERE w.sectionId = s.id),
+            s.dayOfWeek, s.startPeriod, s.id
+    """)
+    fun observeRelatedSessionSections(
+        timetableId: Long,
+        courseId: Long,
+        labKey: String,
+        examKey: String
+    ): Flow<List<CourseSectionEntity>>
+
     @Query("SELECT * FROM course_sections WHERE courseId = :courseId ORDER BY dayOfWeek, startPeriod")
     suspend fun getSections(courseId: Long): List<CourseSectionEntity>
     @Query("SELECT * FROM course_sections WHERE id = :sectionId LIMIT 1") suspend fun getSectionById(sectionId: Long): CourseSectionEntity?
@@ -115,7 +136,7 @@ interface CourseDao {
     suspend fun findSection(courseId: Long, source: String, remoteKey: String): CourseSectionEntity?
     @Query(
         "SELECT * FROM course_sections WHERE courseId = :courseId AND source = :source " +
-            "AND dayOfWeek = :dayOfWeek AND startPeriod = :startPeriod AND endPeriod = :endPeriod LIMIT 1"
+            "AND examDate IS NULL AND dayOfWeek = :dayOfWeek AND startPeriod = :startPeriod AND endPeriod = :endPeriod LIMIT 1"
     )
     suspend fun findIdenticalSlot(courseId: Long, source: String, dayOfWeek: Int, startPeriod: Int, endPeriod: Int): CourseSectionEntity?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertSection(section: CourseSectionEntity): Long
@@ -128,6 +149,12 @@ interface CourseDao {
             "WHERE c.timetableId = :timetableId ORDER BY s.dayOfWeek, s.startPeriod"
     )
     suspend fun getAllSectionsRaw(timetableId: Long): List<CourseSectionEntity>
+
+    @Query("""
+        SELECT s.* FROM course_sections s JOIN courses c ON c.id = s.courseId
+        WHERE c.timetableId = :timetableId AND s.examDate IS NOT NULL
+    """)
+    suspend fun getExamSections(timetableId: Long): List<CourseSectionEntity>
 
     // ---- 周次 ----
     @Query("SELECT * FROM course_weeks WHERE sectionId = :sectionId ORDER BY weekNumber")

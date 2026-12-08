@@ -274,8 +274,13 @@ class TimetableViewModel(
         }
         viewModelScope.launch(Dispatchers.IO) {
             val timetable = local.getTimetableOrNull(id) ?: return@launch
-            local.updateTimetable(timetable.copy(startDate = parsed.toString()))
-            _message.value = "开学时间已更新"
+            try {
+                local.updateTimetable(timetable.copy(startDate = parsed.toString()))
+                reminderCoordinator.rescheduleSelected()
+                _message.value = "开学时间已更新"
+            } catch (error: IllegalArgumentException) {
+                _message.value = error.message ?: "无法调整开学时间"
+            }
         }
     }
 

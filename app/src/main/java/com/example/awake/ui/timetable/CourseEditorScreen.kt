@@ -1,6 +1,9 @@
 package com.example.awake.ui.timetable
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -25,9 +28,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.awake.data.local.PeriodConfigDefaults
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CourseEditorScreen(viewModel: CourseEditorViewModel, onBack: () -> Unit, onDone: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -53,7 +55,7 @@ fun CourseEditorScreen(viewModel: CourseEditorViewModel, onBack: () -> Unit, onD
                 actions = {
                     TextButton(
                         onClick = { viewModel.save(onDone) },
-                        enabled = !state.busy
+                        enabled = !state.busy && state.periods.isNotEmpty()
                     ) {
                         if (state.busy) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -72,6 +74,12 @@ fun CourseEditorScreen(viewModel: CourseEditorViewModel, onBack: () -> Unit, onD
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (state.periods.isEmpty()) {
+                if (state.error != null) Text(state.error.orEmpty(), color = MaterialTheme.colorScheme.error)
+                else CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                return@Column
+            }
+            Text("课程信息", style = MaterialTheme.typography.titleMedium)
             Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(
                 value = state.name,
@@ -94,36 +102,20 @@ fun CourseEditorScreen(viewModel: CourseEditorViewModel, onBack: () -> Unit, onD
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
-            OutlinedTextField(
-                value = state.dayOfWeek,
-                onValueChange = viewModel::setDay,
-                label = { Text("星期（1=周一，7=周日）") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-            OutlinedTextField(
-                value = state.startPeriod,
-                onValueChange = viewModel::setStart,
-                label = { Text("开始节次（1-${PeriodConfigDefaults.periodCount}）") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-            OutlinedTextField(
-                value = state.endPeriod,
-                onValueChange = viewModel::setEnd,
-                label = { Text("结束节次（1-${PeriodConfigDefaults.periodCount}）") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
+            Text("上课星期", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                weekdayLabels.forEachIndexed { index, label ->
+                    FilterChip(selected = state.dayOfWeek == index + 1, onClick = { viewModel.setDay(index + 1) }, label = { Text(label) })
+                }
+            }
+            PeriodRangePicker(state.periods, state.startPeriod, state.endPeriod, viewModel::setStart, viewModel::setEnd)
             OutlinedButton(
                 onClick = { viewModel.setWeekDialogVisible(true) },
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 Text(
-                    "上课周次：${state.weeks}（点击选择）",
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    "选择上课周次 · ${state.weeks}"
                 )
             }
             if (state.showWeekDialog) {

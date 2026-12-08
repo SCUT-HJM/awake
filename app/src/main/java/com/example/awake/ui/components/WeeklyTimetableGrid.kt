@@ -1,9 +1,7 @@
 package com.example.awake.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,10 +12,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -51,7 +50,6 @@ import com.example.awake.domain.parser.WeekExpressionParser
 import com.example.awake.ui.theme.LocalDarkTheme
 import java.time.LocalDate
 
-private val GridLine = Color(0xFFD8E2E8)
 private val GridBackground = Color.Transparent
 private val EmptyPeriodBackgroundLight = Color(0xFFE1E7F5)
 private val EmptyPeriodBackgroundDark = Color(0xFF2B2930)
@@ -60,6 +58,13 @@ private val HeaderHeight = 40.dp
 private val DefaultRowHeight = 54.dp
 private val MinRowHeight = 44.dp
 private val MaxRowHeight = 120.dp
+
+private data class WeekGridData(
+    val week: Int,
+    val courses: List<CourseSlotEntity>,
+    val currentSectionIds: Set<Long>,
+    val todayDayOfWeek: Int? = null
+)
 
 /** 紧凑周视图：7 个星期列始终铺满屏幕，避免默认横向滚动导致一次只能看见 2~3 天。 */
 @Composable
@@ -76,7 +81,7 @@ fun WeeklyTimetableGrid(
     nextWeekCourseIds: Set<Long> = emptySet(),
     periodConfigs: List<PeriodConfigEntity> = emptyList(),
     periodsPerScreen: Int = PeriodConfigDefaults.periodCount,
-    onCourseClick: (Long) -> Unit,
+    onCourseClick: (courseId: Long, sectionId: Long) -> Unit,
     onEmptyClick: (dayOfWeek: Int, startPeriod: Int) -> Unit,
     onWeekSwipe: (Int) -> Unit = {},
     /** 当前周为本周时传入今天（周一=1…周日=7），用于把今天的表头加深刻画；查看其他周时为 null。 */
@@ -93,19 +98,24 @@ fun WeeklyTimetableGrid(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val dayNames = listOf("一", "二", "三", "四", "五", "六", "日")
-    val periodByNumber = periodConfigs.associateBy { it.period }
+    val periodByNumber = remember(periodConfigs) {
+        periodConfigs.ifEmpty(PeriodConfigDefaults::entities).associateBy { it.period }
+    }
+    val pages = listOf(
+        WeekGridData(previousWeek, previousCourses, previousWeekCourseIds),
+        WeekGridData(currentWeek, courses, currentWeekCourseIds, todayDayOfWeek),
+        WeekGridData(nextWeek, nextCourses, nextWeekCourseIds)
+    )
     val darkTheme = LocalDarkTheme.current
     val paletteByCourse = remember(courses, previousCourses, nextCourses, darkTheme) {
         buildCoursePaletteMap(courses + previousCourses + nextCourses, darkTheme)
     }
 
-    // 节次编号允许不连续（例如暨大番禺校区跳过 5、9）。
-    // 缺失编号用 0 高度占位，保证后面的编号仍使用教务原始编号定位。
-    // 没有配置的普通节次也要占位显示（例如部分旧数据只保存了有课节次）。
-    // 因此总数取所有配置和所有课程的最大节次，且至少保留默认节次数。
+    // 保留教务原始节次号，为没有时间配置的普通课程也保留对应行。
     val totalPeriodCount = maxOf(
-        periodConfigs.maxOfOrNull { it.period } ?: 0,
-        (courses + previousCourses + nextCourses).maxOfOrNull { it.endPeriod } ?: 0
+        periodByNumber.keys.maxOrNull() ?: 0,
+        pages.asSequence().flatMap { it.courses.asSequence() }
+            .filter { it.examDate == null }.maxOfOrNull { it.endPeriod } ?: 0
     ).coerceAtLeast(PeriodConfigDefaults.periodCount)
 
     BoxWithConstraints(
@@ -126,27 +136,22 @@ fun WeeklyTimetableGrid(
         }
         val pageWidth = this@BoxWithConstraints.maxWidth
         val pageWidthPx = with(density) { pageWidth.toPx() }
-        // 放空节次（午休/晚休）只占普通节次的 1/4 高度。
-        // 这里统一生成每一节的实际高度与累计偏移，保证左侧时间列、空白格和课程卡片完全对齐。
-        val emptyRowHeight = rowHeight / 4f
-        val periodHeights = List(totalPeriodCount) { index ->
-            when (val config = periodByNumber[index + 1]) {
-                null -> rowHeight
-                else -> if (config.isEmpty) emptyRowHeight else rowHeight
+        val axis = remember(periodByNumber, totalPeriodCount, rowHeight) {
+            buildTimetableTimeAxis(periodByNumber, totalPeriodCount, rowHeight)
+        }
+        val examsByPage = remember(pages, axis, totalWeeks) {
+            pages.map { page ->
+                page.courses.mapNotNull { course ->
+                    val time = course.examTime() ?: return@mapNotNull null
+                    if (!isCourseInWeek(course, page.week, totalWeeks, page.currentSectionIds)) return@mapNotNull null
+                    GridCourse(course, axis.examRange(time))
+                }
             }
         }
-        val periodOffsets = run {
-            val offsets = ArrayList<Dp>(totalPeriodCount)
-            var offset = 0.dp
-            for (height in periodHeights) {
-                offsets.add(offset)
-                offset += height
-            }
-            offsets
-        }
-        val gridContentHeight = periodHeights.reduce { acc, height -> acc + height }
-        val gridHeight = HeaderHeight + gridContentHeight
-        Box(
+        // 末节后仍可滚动查看考试，左侧节次列沿用固定高度。
+        val bodyHeights = examsByPage.map { exams -> maxOf(axis.height, exams.maxOfOrNull { it.range.bottom } ?: 0.dp) }
+        val gridHeight = HeaderHeight + bodyHeights[1]
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(vertical)
@@ -155,162 +160,96 @@ fun WeeklyTimetableGrid(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(gridHeight)
+                    .clipToBounds()
                     .pointerInput(currentWeek, pageWidthPx) {
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            scope.launch { pageOffset.stop() }
-                        },
-                        onHorizontalDrag = { change, amount ->
-                            change.consume()
-                            val bounded = (pageOffset.value + amount)
-                                .coerceIn(-pageWidthPx, pageWidthPx)
-                            scope.launch { pageOffset.snapTo(bounded) }
-                        },
-                        onDragEnd = {
-                            val threshold = pageWidthPx * 0.22f
-                            val direction = when {
-                                pageOffset.value <= -threshold && currentWeek < 30 -> 1
-                                pageOffset.value >= threshold && currentWeek > 1 -> -1
-                                else -> 0
-                            }
-                            scope.launch {
-                                if (direction == 0) {
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                scope.launch { pageOffset.stop() }
+                            },
+                            onHorizontalDrag = { change, amount ->
+                                change.consume()
+                                val bounded = (pageOffset.value + amount)
+                                    .coerceIn(-pageWidthPx, pageWidthPx)
+                                scope.launch { pageOffset.snapTo(bounded) }
+                            },
+                            onDragEnd = {
+                                val threshold = pageWidthPx * 0.22f
+                                val direction = when {
+                                    pageOffset.value <= -threshold && currentWeek < 30 -> 1
+                                    pageOffset.value >= threshold && currentWeek > 1 -> -1
+                                    else -> 0
+                                }
+                                scope.launch {
+                                    if (direction == 0) {
+                                        pageOffset.animateTo(0f, tween(durationMillis = 180))
+                                    } else {
+                                        // 松手后继续滑到屏幕外，随后切换周次并把新页面归位。
+                                        pageOffset.animateTo(
+                                            -direction * pageWidthPx,
+                                            tween(durationMillis = 220)
+                                        )
+                                        // 先把动画页归位，再更新周次；否则更新状态的重组可能在
+                                        // pageOffset 仍为 -pageWidth 时把“下一周页面”留在当前视口。
+                                        pageOffset.snapTo(0f)
+                                        onWeekSwipe(direction)
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch {
                                     pageOffset.animateTo(0f, tween(durationMillis = 180))
-                                } else {
-                                    // 松手后继续滑到屏幕外，随后切换周次并把新页面归位。
-                                    pageOffset.animateTo(
-                                        -direction * pageWidthPx,
-                                        tween(durationMillis = 220)
-                                    )
-                                    // 先把动画页归位，再更新周次；否则更新状态的重组可能在
-                                    // pageOffset 仍为 -pageWidth 时把“下一周页面”留在当前视口。
-                                    pageOffset.snapTo(0f)
-                                    onWeekSwipe(direction)
                                 }
                             }
-                        },
-                        onDragCancel = {
-                            scope.launch {
-                                pageOffset.animateTo(0f, tween(durationMillis = 180))
-                            }
-                        }
+                        )
+                    }
+            ) {
+                pages.forEachIndexed { index, page ->
+                    // 相邻周只用于拖动预览，读屏定位到当前周。
+                    val pageSemantics = if (index == 1) Modifier else Modifier.clearAndSetSemantics {}
+                    WeekGridPage(
+                        modifier = Modifier
+                            .requiredWidth(pageWidth)
+                            .wrapContentHeight(Alignment.Top, unbounded = true)
+                            .height(HeaderHeight + bodyHeights[index])
+                            .offset { IntOffset(((index - 1) * pageWidthPx + pageOffset.value).roundToInt(), 0) }
+                            .then(pageSemantics),
+                        page = page,
+                        totalWeeks = totalWeeks,
+                        periodByNumber = periodByNumber,
+                        axis = axis,
+                        exams = examsByPage[index],
+                        bodyHeight = bodyHeights[index],
+                        dayNames = dayNames,
+                        paletteByCourse = paletteByCourse,
+                        weekStartDate = weekStartDate?.plusWeeks((page.week - currentWeek).toLong()),
+                        showCourseName = showCourseName,
+                        showTeacher = showTeacher,
+                        showRoom = showRoom,
+                        onCourseClick = onCourseClick,
+                        onEmptyClick = onEmptyClick
                     )
                 }
-        ) {
-            // 使用显式偏移放置三页，避免 Row 在重组或不同约束下让相邻页发生重叠。
-            // 当前页始终位于 x=0，左右滑动只改变三页的共同偏移量。
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(gridHeight)
-                    .clipToBounds()
-            ) {
-                WeekGridPage(
-                    modifier = Modifier
-                        .requiredWidth(pageWidth)
-                        .height(gridHeight)
-                        .offset { IntOffset((-pageWidthPx + pageOffset.value).roundToInt(), 0) },
-                    courses = previousCourses,
-                    currentWeek = previousWeek,
-                    currentWeekCourseIds = previousWeekCourseIds,
-                    totalWeeks = totalWeeks,
-                    rowHeight = rowHeight,
-                    totalPeriodCount = totalPeriodCount,
-                    periodByNumber = periodByNumber,
-                    periodHeights = periodHeights,
-                    periodOffsets = periodOffsets,
-                    gridContentHeight = gridContentHeight,
-                    periodsPerScreen = periodsPerScreen,
-                    dayNames = dayNames,
-                    paletteByCourse = paletteByCourse,
-                    todayDayOfWeek = null,
-                    weekStartDate = weekStartDate?.plusWeeks((previousWeek - currentWeek).toLong()),
-                    showCourseName = showCourseName,
-                    showTeacher = showTeacher,
-                    showRoom = showRoom,
-                    onCourseClick = onCourseClick,
-                    onEmptyClick = onEmptyClick
-                )
-                WeekGridPage(
-                    modifier = Modifier
-                        .requiredWidth(pageWidth)
-                        .height(gridHeight)
-                        .offset { IntOffset(pageOffset.value.roundToInt(), 0) },
-                    courses = courses,
-                    currentWeek = currentWeek,
-                    currentWeekCourseIds = currentWeekCourseIds,
-                    totalWeeks = totalWeeks,
-                    rowHeight = rowHeight,
-                    totalPeriodCount = totalPeriodCount,
-                    periodByNumber = periodByNumber,
-                    periodHeights = periodHeights,
-                    periodOffsets = periodOffsets,
-                    gridContentHeight = gridContentHeight,
-                    periodsPerScreen = periodsPerScreen,
-                    dayNames = dayNames,
-                    paletteByCourse = paletteByCourse,
-                    todayDayOfWeek = todayDayOfWeek,
-                    weekStartDate = weekStartDate,
-                    showCourseName = showCourseName,
-                    showTeacher = showTeacher,
-                    showRoom = showRoom,
-                    onCourseClick = onCourseClick,
-                    onEmptyClick = onEmptyClick
-                )
-                WeekGridPage(
-                    modifier = Modifier
-                        .requiredWidth(pageWidth)
-                        .height(gridHeight)
-                        .offset { IntOffset((pageWidthPx + pageOffset.value).roundToInt(), 0) },
-                    courses = nextCourses,
-                    currentWeek = nextWeek,
-                    currentWeekCourseIds = nextWeekCourseIds,
-                    totalWeeks = totalWeeks,
-                    rowHeight = rowHeight,
-                    totalPeriodCount = totalPeriodCount,
-                    periodByNumber = periodByNumber,
-                    periodHeights = periodHeights,
-                    periodOffsets = periodOffsets,
-                    gridContentHeight = gridContentHeight,
-                    periodsPerScreen = periodsPerScreen,
-                    dayNames = dayNames,
-                    paletteByCourse = paletteByCourse,
-                    todayDayOfWeek = null,
-                    weekStartDate = weekStartDate?.plusWeeks((nextWeek - currentWeek).toLong()),
-                    showCourseName = showCourseName,
-                    showTeacher = showTeacher,
-                    showRoom = showRoom,
-                    onCourseClick = onCourseClick,
-                    onEmptyClick = onEmptyClick
-                )
             }
         }
     }
-    }
-
 }
+
 @Composable
 private fun WeekGridPage(
     modifier: Modifier,
-    courses: List<CourseSlotEntity>,
-    currentWeek: Int,
-    currentWeekCourseIds: Set<Long>,
+    page: WeekGridData,
     totalWeeks: Int,
-    rowHeight: Dp,
-    totalPeriodCount: Int,
     periodByNumber: Map<Int, PeriodConfigEntity>,
-    periodHeights: List<Dp>,
-    periodOffsets: List<Dp>,
-    gridContentHeight: Dp,
-    periodsPerScreen: Int,
+    axis: TimetableTimeAxis,
+    exams: List<GridCourse>,
+    bodyHeight: Dp,
     dayNames: List<String>,
     paletteByCourse: Map<Long, CoursePalette>,
-    todayDayOfWeek: Int?,
     weekStartDate: LocalDate?,
     showCourseName: Boolean,
     showTeacher: Boolean,
     showRoom: Boolean,
-    onCourseClick: (Long) -> Unit,
+    onCourseClick: (courseId: Long, sectionId: Long) -> Unit,
     onEmptyClick: (dayOfWeek: Int, startPeriod: Int) -> Unit
 ) {
     BoxWithConstraints(modifier = modifier) {
@@ -318,33 +257,30 @@ private fun WeekGridPage(
         // 相邻且同类型的放空节次合并成一个整体显示。
         // 例如暨大本部第 5、6 节都是午休时，只渲染一个“午休”色块。
         val emptyPeriodGroups = buildList {
-            var current: Triple<Int, PeriodConfigEntity, Dp>? = null
-            (1..totalPeriodCount).forEach { period ->
-                val config = periodByNumber[period]?.takeIf { it.isEmpty } ?: run {
+            var current: Triple<String, TimetableRange, Dp>? = null
+            axis.rows.forEach { row ->
+                val label = periodByNumber[row.period]?.takeIf { it.isEmpty }?.emptyLabel ?: run {
                     current = null
                     return@forEach
                 }
-                val itemHeight = periodHeights[period - 1]
                 val previous = current
-                if (previous != null && previous.second.emptyType == config.emptyType) {
+                if (previous != null && previous.first == label) {
                     set(
                         lastIndex,
                         Triple(
-                            previous.first,
-                            previous.second,
-                            previous.third + itemHeight
+                            label,
+                            TimetableRange(previous.second.top, row.range.bottom),
+                            previous.third
                         )
                     )
                 } else {
-                    add(Triple(period, config, itemHeight))
+                    add(Triple(label, row.range, row.range.height))
                 }
                 current = last()
             }
         }
-        emptyPeriodGroups.forEach { (startPeriod, config, mergedHeight) ->
-            // 合并后仍只显示一个块；块高保持单个放空节次的厚度。
-            val visualHeight = periodHeights[startPeriod - 1]
-            val visualOffset = periodOffsets[startPeriod - 1] + (mergedHeight - visualHeight) / 2
+        emptyPeriodGroups.forEach { (label, range, visualHeight) ->
+            val visualOffset = range.top + (range.height - visualHeight) / 2f
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -361,7 +297,7 @@ private fun WeekGridPage(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = config.emptyLabel,
+                    text = label,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
                     maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -381,35 +317,28 @@ private fun WeekGridPage(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                (1..totalPeriodCount).forEach { period ->
-                    val config = periodByNumber[period]
-                    Box(
-                        modifier = Modifier.height(periodHeights[period - 1]).fillMaxWidth(),
-                        contentAlignment = Alignment.TopStart
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(start = 2.dp, top = 4.dp),
-                            horizontalAlignment = Alignment.Start
+                Box(modifier = Modifier.height(axis.height).fillMaxWidth()) {
+                    axis.rows.forEach { row ->
+                        val period = row.period
+                        val config = periodByNumber[period]
+                        if (config?.isEmpty == true) return@forEach
+                        Box(
+                            modifier = Modifier
+                                .offset(y = row.range.top)
+                                .height(row.range.height)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.TopStart
                         ) {
-                            // 普通无课节次和缺失配置的节次都要显示编号；
-                            // 只有明确标记为午休/晚休的放空节次隐藏左侧文字。
-                            if (config == null || !config.isEmpty) {
+                            Column(modifier = Modifier.padding(start = 2.dp, top = 4.dp)) {
                                 Text(
                                     text = period.toString(),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-
-                                config?.let { config ->
+                                config?.let { listOf(it.startTime, it.endTime) }?.forEach { text ->
                                     Text(
-                                        text = config.startTime,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = config.endTime,
+                                        text = text,
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -419,14 +348,11 @@ private fun WeekGridPage(
                         }
                     }
                 }
-                }
+            }
 
             dayNames.forEachIndexed { index, name ->
                 val day = index + 1
-                val dayCourses = selectVisibleVariants(
-                    courses.filter { it.dayOfWeek == day },
-                    currentWeek = currentWeek
-                )
+                val dayCourses = page.courses.filter { it.dayOfWeek == day }
                 Column(modifier = Modifier.width(dayColumnWidth)) {
                     Box(
                         modifier = Modifier.height(HeaderHeight).fillMaxWidth(),
@@ -435,7 +361,7 @@ private fun WeekGridPage(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             // 今天所在列用主题主色加深刻画（仅本周页传入 todayDayOfWeek，
                             // 相邻周页固定为 null，不会在其他周出现）；其余列加深为 onSurface。
-                            val todayColor = if (todayDayOfWeek == day) {
+                            val todayColor = if (page.todayDayOfWeek == day) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurface
@@ -453,7 +379,7 @@ private fun WeekGridPage(
                                 fontWeight = FontWeight.Bold,
                                 color = todayColor
                             )
-                            if (todayDayOfWeek == day) {
+                            if (page.todayDayOfWeek == day) {
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Box(
                                     modifier = Modifier
@@ -467,47 +393,49 @@ private fun WeekGridPage(
                         }
                     }
                     Box(
-                        modifier = Modifier.height(gridContentHeight).fillMaxWidth()
+                        modifier = Modifier.height(bodyHeight).fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            (1..totalPeriodCount).forEach { period ->
-                                val config = periodByNumber[period]
-                                if (config?.isEmpty == true) return@forEach
-                                Box(
-                                    modifier = Modifier
-                                        .height(periodHeights[period - 1])
-                                        .fillMaxWidth()
-                                        .clickable { onEmptyClick(day, period) }
-                                        .semantics {
-                                            contentDescription = "周${name}第${period}节空白时段，点击添加课程"
-                                        }
-                                )
-                            }
+                        axis.periods.forEach { (period, range) ->
+                            if (periodByNumber[period]?.isEmpty == true) return@forEach
+                            Box(
+                                modifier = Modifier
+                                    .offset(y = range.top)
+                                    .height(range.height)
+                                    .fillMaxWidth()
+                                    .clickable { onEmptyClick(day, period) }
+                                    .semantics {
+                                        contentDescription = "周${name}第${period}节空白时段，点击添加课程"
+                                    }
+                            )
                         }
-                        layoutDayCourses(dayCourses).forEach { positioned ->
+                        val regular = selectVisibleVariants(dayCourses.filter { it.examDate == null }, page.week)
+                            .mapNotNull { course ->
+                                val start = axis.periods[course.startPeriod] ?: return@mapNotNull null
+                                val end = axis.periods[course.endPeriod] ?: return@mapNotNull null
+                                GridCourse(course, TimetableRange(start.top, end.bottom))
+                            }
+                        val dayExams = exams.filter { it.course.dayOfWeek == day }
+                        layoutDayCourses(regular + dayExams).forEach { (block, laneIndex, laneCount) ->
+                            val course = block.course
                             WeekGridCourseCard(
-                                course = positioned.course,
-                                rowHeight = rowHeight,
-                                periodHeights = periodHeights,
-                                periodOffsets = periodOffsets,
-                                gridContentHeight = gridContentHeight,
+                                course = course,
+                                range = block.range,
                                 columnWidth = dayColumnWidth,
-                                laneIndex = positioned.laneIndex,
-                                laneCount = positioned.laneCount,
+                                laneIndex = laneIndex,
+                                laneCount = laneCount,
                                 isCurrentWeek = isCourseInWeek(
-                                    course = positioned.course,
-                                    week = currentWeek,
+                                    course = course,
+                                    week = page.week,
                                     totalWeeks = totalWeeks,
-                                    fallbackSectionIds = currentWeekCourseIds
+                                    fallbackSectionIds = page.currentSectionIds
                                 ),
-                                currentWeek = currentWeek,
+                                currentWeek = page.week,
                                 totalWeeks = totalWeeks,
-                                palette = paletteByCourse[positioned.course.courseId]
-                                    ?: paletteForAccent(positioned.course.color, LocalDarkTheme.current),
+                                palette = paletteByCourse[course.courseId],
                                 showCourseName = showCourseName,
                                 showTeacher = showTeacher,
                                 showRoom = showRoom,
-                                onClick = { onCourseClick(positioned.course.courseId) }
+                                onClick = { onCourseClick(course.courseId, course.sectionId) }
                             )
                         }
                     }
@@ -556,59 +484,53 @@ private fun isCourseInWeek(
 private fun periodsOverlap(first: CourseSlotEntity, second: CourseSlotEntity): Boolean =
     first.startPeriod <= second.endPeriod && second.startPeriod <= first.endPeriod
 
+private data class GridCourse(val course: CourseSlotEntity, val range: TimetableRange)
+
 private data class PositionedCourse(
-    val course: CourseSlotEntity,
+    val block: GridCourse,
     val laneIndex: Int,
     val laneCount: Int
 )
 
 /**
- * 把同一天中节次重叠的课程分到不同横向列，避免不同周次的课程互相覆盖。
- * 同一组内按最早开课周次排序，最早开始的课程放在左侧第一列。
+ * 把同一天中时间轴上重叠的卡片分到不同的列。一个时段刚结束时，下一时段可以复用该列。
  */
-private fun layoutDayCourses(courses: List<CourseSlotEntity>): List<PositionedCourse> {
+private fun layoutDayCourses(courses: List<GridCourse>): List<PositionedCourse> {
     if (courses.isEmpty()) return emptyList()
 
     val ordered = courses.sortedWith(
-        compareBy<CourseSlotEntity>(
-            { it.startPeriod },
-            { earliestWeek(it.rawWeekText) },
-            { it.endPeriod },
-            { it.name }
+        compareBy<GridCourse>(
+            { it.range.top },
+            { earliestWeek(it.course.rawWeekText) },
+            { it.range.bottom },
+            { it.course.name }
         )
     )
     val result = mutableListOf<PositionedCourse>()
-    var group = mutableListOf<CourseSlotEntity>()
-    var groupEnd = 0
+    var group = mutableListOf<GridCourse>()
+    var groupEnd = 0.dp
 
     fun flushGroup() {
         if (group.isEmpty()) return
-        val laneEnds = mutableListOf<Int>()
-        val assignments = mutableListOf<Pair<CourseSlotEntity, Int>>()
-        group.forEach { course ->
-            val lane = laneEnds.indexOfFirst { endPeriod -> endPeriod < course.startPeriod }
-                .let { existing ->
-                    if (existing >= 0) existing
-                    else {
-                        laneEnds += 0
-                        laneEnds.lastIndex
-                    }
-                }
-            laneEnds[lane] = course.endPeriod
-            assignments += course to lane
+        val laneEnds = mutableListOf<Dp>()
+        val assignments = group.map { block ->
+            val existing = laneEnds.indexOfFirst { it <= block.range.top }
+            val lane = if (existing >= 0) existing else laneEnds.size
+            if (lane == laneEnds.size) laneEnds += block.range.bottom else laneEnds[lane] = block.range.bottom
+            block to lane
         }
         val laneCount = laneEnds.size.coerceAtLeast(1)
         assignments.forEach { (course, lane) ->
             result += PositionedCourse(course, lane, laneCount)
         }
         group = mutableListOf()
-        groupEnd = 0
+        groupEnd = 0.dp
     }
 
     ordered.forEach { course ->
-        if (group.isNotEmpty() && course.startPeriod > groupEnd) flushGroup()
+        if (group.isNotEmpty() && course.range.top >= groupEnd) flushGroup()
         group += course
-        groupEnd = maxOf(groupEnd, course.endPeriod)
+        groupEnd = maxOf(groupEnd, course.range.bottom)
     }
     flushGroup()
     return result
@@ -625,13 +547,20 @@ fun GridLegend(modifier: Modifier = Modifier) {
     Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         LegendItem(Color(0xFFE78FB3), "手动")
         LegendItem(Color(0xFF8C79C9), "单/双周")
+        LegendItem(MaterialTheme.colorScheme.tertiary, "考试", dashed = true)
     }
 }
 
 @Composable
-private fun LegendItem(color: Color, text: String) {
+private fun LegendItem(color: Color, text: String, dashed: Boolean = false) {
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(modifier = Modifier.width(8.dp).height(8.dp).background(color, MaterialTheme.shapes.small))
+        Box(
+            modifier = if (dashed) {
+                Modifier.width(12.dp).height(10.dp).examOutline(color)
+            } else {
+                Modifier.width(8.dp).height(8.dp).background(color, MaterialTheme.shapes.small)
+            }
+        )
         Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

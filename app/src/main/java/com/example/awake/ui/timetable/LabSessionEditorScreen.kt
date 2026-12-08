@@ -1,7 +1,7 @@
 package com.example.awake.ui.timetable
 
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,13 +15,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,26 +31,29 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimeInput
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.awake.data.local.PeriodConfigEntity
 import com.example.awake.domain.usecase.LabSessionPlanner
+import com.example.awake.domain.usecase.SessionKind
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneOffset
+import java.util.Locale
 
-/**
- * 添加实验课：以现有课程为模板，按“日期 + 节次区间”安排一组或多组实验课时段。
- * 保存成功后由调用方跳回课表并切到第一组所在周。
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LabSessionEditorScreen(
@@ -60,12 +62,13 @@ fun LabSessionEditorScreen(
     onDone: (timetableId: Long, week: Int) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var datePickerIndex by remember { mutableStateOf<Int?>(null) }
+    val isExam = viewModel.kind == SessionKind.EXAM
+    var datePickerIndex by rememberSaveable { mutableStateOf<Int?>(null) }
 
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text("添加实验课") },
+                title = { Text("添加${viewModel.kind.label}") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "返回")
@@ -74,7 +77,10 @@ fun LabSessionEditorScreen(
                 actions = {
                     TextButton(
                         onClick = { viewModel.save(onDone) },
-                        enabled = !state.busy && state.loaded && state.startDate != null
+                        enabled = !state.busy && state.loaded && state.startDate != null &&
+                            (!isExam || state.entries.all {
+                                it.date != null && it.startTime != null && it.endTime != null && !it.hasInvalidTimeRange
+                            })
                     ) {
                         if (state.busy) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -93,14 +99,20 @@ fun LabSessionEditorScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                "以「${state.sourceName}」为模板新建实验课，课表上显示为「${state.labName}」，教师与颜色沿用原课。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (!state.loaded) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                return@Column
+            }
+            if (state.sourceName.isNotBlank()) {
+                Text(state.sessionName, style = MaterialTheme.typography.headlineSmall)
+                Text("沿用「${state.sourceName}」的教师与颜色", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                return@Column
+            }
             if (state.loaded && state.startDate == null) {
                 Text(
-                    "这份课表还没设置开学时间。请先回课表页，用课表卡片上的编辑按钮填写「第一周周一日期」，再按日期安排实验课。",
+                    "请先到课表选项中编辑开学日期，再选择${viewModel.kind.label}日期。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
@@ -126,32 +138,49 @@ fun LabSessionEditorScreen(
                         }
                         OutlinedButton(
                             onClick = { datePickerIndex = index },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = state.startDate != null
                         ) {
-                            Text(
-                                viewModel.describe(entry),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text(entry.date?.toString() ?: if (state.startDate == null) "课表还没设置开学时间" else "点击选择日期")
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PeriodPicker(
-                                label = "开始节次",
-                                period = entry.startPeriod,
+                        if (entry.date != null) {
+                            Text(viewModel.describe(entry), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        if (isExam) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ExamTimeField(
+                                    label = "开始时间",
+                                    value = entry.startTime,
+                                    initial = LocalTime.of(9, 0),
+                                    onSelect = { viewModel.setStartTime(index, it) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                val start = entry.startTime ?: LocalTime.of(9, 0)
+                                val suggestedEnd = minOf(start.toSecondOfDay() + 2 * 3600, 23 * 3600 + 59 * 60)
+                                ExamTimeField(
+                                    label = "结束时间",
+                                    value = entry.endTime,
+                                    initial = LocalTime.ofSecondOfDay(suggestedEnd.toLong()),
+                                    onSelect = { viewModel.setEndTime(index, it) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (entry.hasInvalidTimeRange) {
+                                Text("结束时间须晚于开始时间", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        } else {
+                            PeriodRangePicker(
                                 periods = state.periods,
-                                modifier = Modifier.weight(1f)
-                            ) { viewModel.setStartPeriod(index, it) }
-                            PeriodPicker(
-                                label = "结束节次",
-                                period = entry.endPeriod,
-                                periods = state.periods,
-                                modifier = Modifier.weight(1f)
-                            ) { viewModel.setEndPeriod(index, it) }
+                                start = entry.startPeriod,
+                                end = entry.endPeriod,
+                                onStart = { viewModel.setStartPeriod(index, it) },
+                                onEnd = { viewModel.setEndPeriod(index, it) }
+                            )
                         }
                         OutlinedTextField(
                             value = entry.room,
                             onValueChange = { viewModel.setRoom(index, it) },
-                            label = { Text("教室（可选）") },
+                            label = { Text(if (isExam) "考场（可选）" else "教室（可选）") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -169,8 +198,9 @@ fun LabSessionEditorScreen(
     }
 
     datePickerIndex?.let { index ->
+        val startDate = state.startDate ?: return@let
         LabDatePickerDialog(
-            startDate = state.startDate,
+            startDate = startDate,
             initial = state.entries.getOrNull(index)?.date,
             onDismiss = { datePickerIndex = null },
             onConfirm = { date ->
@@ -181,79 +211,89 @@ fun LabSessionEditorScreen(
     }
 }
 
-/** 节次选择：候选项来自该课表生效的节次配置，直接显示上课时间。 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PeriodPicker(
+private fun ExamTimeField(
     label: String,
-    period: Int,
-    periods: List<PeriodConfigEntity>,
-    modifier: Modifier = Modifier,
-    onSelect: (Int) -> Unit
+    value: LocalTime?,
+    initial: LocalTime,
+    onSelect: (LocalTime) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val selected = periods.firstOrNull { it.period == period }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Box {
-            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    selected?.let { "第 ${it.period} 节 ${it.startTime}" } ?: "第 $period 节",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                periods.forEach { config ->
-                    DropdownMenuItem(
-                        text = { Text("第 ${config.period} 节 · ${config.startTime}-${config.endTime}") },
-                        onClick = {
-                            onSelect(config.period)
-                            expanded = false
-                        }
-                    )
-                }
-            }
+    var open by rememberSaveable { mutableStateOf(false) }
+    OutlinedButton(onClick = { open = true }, modifier = modifier) {
+        Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+            Text(value?.toString() ?: "选择时间", style = MaterialTheme.typography.titleMedium)
         }
+    }
+    if (open) {
+        val time = value ?: initial
+        val picker = rememberTimePickerState(initialHour = time.hour, initialMinute = time.minute, is24Hour = true)
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(label) },
+            text = { TimeInput(state = picker) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSelect(LocalTime.of(picker.hour, picker.minute))
+                    open = false
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("取消") } }
+        )
     }
 }
 
-/** 日期选择：限定在本学期第 1-30 周内，避免排出课表范围外的实验课。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LabDatePickerDialog(
-    startDate: LocalDate?,
+    startDate: LocalDate,
     initial: LocalDate?,
     onDismiss: () -> Unit,
     onConfirm: (LocalDate) -> Unit
 ) {
     val selectableDates = remember(startDate) { labSelectableDates(startDate) }
-    val pickerState = rememberDatePickerState(
-        initialSelectedDateMillis = (initial ?: startDate ?: LocalDate.now()).toUtcMillis(),
-        selectableDates = selectableDates
-    )
-    DatePickerDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val millis = pickerState.selectedDateMillis
-                    if (millis == null) onDismiss() else onConfirm(millis.toUtcLocalDate())
-                }
-            ) { Text("确定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    ) {
-        DatePicker(state = pickerState)
+    val initialDateMillis = (initial ?: LocalDate.now()).toUtcMillis()
+    val configuration = LocalConfiguration.current
+    val chineseConfiguration = remember(configuration) {
+        Configuration(configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
+    }
+
+    CompositionLocalProvider(LocalConfiguration provides chineseConfiguration) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialDateMillis.takeIf(selectableDates::isSelectableDate),
+            initialDisplayedMonthMillis = initialDateMillis,
+            selectableDates = selectableDates
+        )
+        DatePickerDialog(
+            onDismissRequest = onDismiss,
+            confirmButton = {
+                val selectedDate = pickerState.selectedDateMillis?.takeIf(selectableDates::isSelectableDate)
+                TextButton(
+                    onClick = { selectedDate?.let { onConfirm(it.toUtcLocalDate()) } },
+                    enabled = selectedDate != null
+                ) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        ) {
+            // 弹窗有自己的 Compose 根节点，需要在内容中提供中文配置和资源。
+            val context = LocalContext.current
+            val chineseContext = remember(context, chineseConfiguration) {
+                context.createConfigurationContext(chineseConfiguration)
+            }
+            CompositionLocalProvider(
+                LocalConfiguration provides chineseConfiguration,
+                LocalContext provides chineseContext
+            ) {
+                DatePicker(state = pickerState)
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-private fun labSelectableDates(startDate: LocalDate?): SelectableDates {
-    if (startDate == null) return object : SelectableDates {}
+private fun labSelectableDates(startDate: LocalDate): SelectableDates {
     val lastDate = startDate.plusWeeks(LabSessionPlanner.MAX_WEEK.toLong()).minusDays(1)
     return object : SelectableDates {
         override fun isSelectableDate(utcTimeMillis: Long): Boolean {

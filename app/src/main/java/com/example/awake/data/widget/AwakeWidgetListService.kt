@@ -57,7 +57,8 @@ class AwakeWidgetListService : RemoteViewsService() {
             val labels: List<Pair<String, String>>,
             val pieces: Map<Int, CellPiece>,
             val isEmptyGroup: Boolean = false,
-            val emptyLabel: String = ""
+            val emptyLabel: String = "",
+            val exam: CourseSlotEntity? = null
         )
 
         private val rows = mutableListOf<SegmentRow>()
@@ -114,7 +115,11 @@ class AwakeWidgetListService : RemoteViewsService() {
             // 周次一律重新解析 rawWeekText；解析不出周次的时段两侧查询都不会返回，同样排除。
             val showOtherWeeks = displaySettings.showOtherWeeks.value
             val weeksBySection = HashMap<Long, Set<Int>>()
-            val candidates = local.getAllSlots(timetable.id).filter { slot ->
+            val (exams, regularSlots) = local.getAllSlots(timetable.id).partition { it.examDate != null }
+            val examRows = exams.filter { week in WeekExpressionParser.parse(it.rawWeekText, totalWeeks).weeks }
+                .sortedWith(compareBy({ it.examDate }, { it.exactStartTime }, { it.name }))
+                .map { SegmentRow(span = 1, labels = emptyList(), pieces = emptyMap(), exam = it) }
+            val candidates = regularSlots.filter { slot ->
                 val weeks = WeekExpressionParser.parse(slot.rawWeekText, totalWeeks).weeks
                 weeksBySection[slot.sectionId] = weeks
                 if (weeks.isEmpty()) {
@@ -154,7 +159,7 @@ class AwakeWidgetListService : RemoteViewsService() {
                         }
                     }
             }
-            if (courseByCell.isEmpty()) return rowsBetween(periods, 1, periodCount + 1)
+            if (courseByCell.isEmpty()) return examRows + rowsBetween(periods, 1, periodCount + 1)
 
             // 小组件要和主界面一样把同一门课连续节次合并成一整块。
             // 否则有些数据会按节次拆成多个相邻 section，组件就会把一块课程拆成
@@ -222,7 +227,7 @@ class AwakeWidgetListService : RemoteViewsService() {
                 }
             }
 
-            val result = mutableListOf<SegmentRow>()
+            val result = examRows.toMutableList()
             var cursor = 1
             courseSegments.forEach { (a, b, pieces) ->
                 result.addAll(rowsBetween(periods, cursor, a))
@@ -325,6 +330,18 @@ class AwakeWidgetListService : RemoteViewsService() {
         @Synchronized
         override fun getViewAt(position: Int): RemoteViews {
             val row = rows[position]
+            row.exam?.let { exam ->
+                val views = RemoteViews(context.packageName, R.layout.widget_exam_row)
+                val date = exam.examDate.orEmpty().substringAfter('-')
+                val title = if (showCourseName) exam.name else "考试"
+                val room = exam.room.takeIf { showRoom && it.isNotBlank() }
+                views.setTextViewText(R.id.widget_exam_title, listOfNotNull(title, room).joinToString(" · "))
+                views.setTextViewText(R.id.widget_exam_time, "$date  ${exam.exactStartTime}–${exam.exactEndTime}")
+                views.setTextColor(R.id.widget_exam_title, WidgetPalette.textPrimary(dark))
+                views.setTextColor(R.id.widget_exam_time, WidgetPalette.textSecondary(dark))
+                views.setOnClickFillInIntent(R.id.widget_exam_row, openWeekFillInIntent())
+                return views
+            }
             if (row.isEmptyGroup) {
                 val empty = RemoteViews(context.packageName, R.layout.widget_week_empty)
                 empty.setInt(R.id.widget_empty_bg, "setBackgroundColor", WidgetPalette.emptyPeriodBackground(dark))
@@ -412,7 +429,7 @@ class AwakeWidgetListService : RemoteViewsService() {
             PieceKind.BOTTOM -> R.drawable.widget_cell_f_bot
         }
 
-        override fun getViewTypeCount(): Int = rowLayouts.size + 1
+        override fun getViewTypeCount(): Int = rowLayouts.size + 2
 
         override fun getItemId(position: Int): Long = position.toLong()
 

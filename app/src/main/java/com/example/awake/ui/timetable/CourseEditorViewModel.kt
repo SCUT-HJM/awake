@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.awake.data.local.CourseEntity
 import com.example.awake.data.local.CourseSectionEntity
-import com.example.awake.data.local.PeriodConfigDefaults
+import com.example.awake.data.local.PeriodConfigEntity
 import com.example.awake.data.repository.LocalTimetableRepository
 import com.example.awake.data.repository.ReminderCoordinator
 import com.example.awake.domain.model.CourseIdentity
@@ -19,9 +19,10 @@ data class CourseEditorUiState(
     val name: String = "",
     val teacher: String = "",
     val room: String = "",
-    val dayOfWeek: String,
-    val startPeriod: String,
-    val endPeriod: String,
+    val dayOfWeek: Int,
+    val startPeriod: Int,
+    val endPeriod: Int,
+    val periods: List<PeriodConfigEntity> = emptyList(),
     /** 规范化的周次区间文本，如 “1-6,9,12-16”；来源为周选择网格的选中集合。 */
     val weeks: String = "1-30",
     /** >0 表示编辑已有时段；否则按 masterId 决定是“挂到已有课程”还是“新建课程”。 */
@@ -49,9 +50,9 @@ class CourseEditorViewModel(
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(
         CourseEditorUiState(
-            dayOfWeek = initialDay.coerceIn(1, 7).toString(),
-            startPeriod = initialStartPeriod.coerceIn(1, PeriodConfigDefaults.periodCount).toString(),
-            endPeriod = initialStartPeriod.coerceIn(1, PeriodConfigDefaults.periodCount).toString(),
+            dayOfWeek = initialDay.coerceIn(1, 7),
+            startPeriod = initialStartPeriod,
+            endPeriod = initialStartPeriod,
             sectionId = initialSectionId,
             masterId = initialMasterId
         )
@@ -71,28 +72,43 @@ class CourseEditorViewModel(
                 when {
                     initialSectionId > 0 -> {
                         val section = local.getSectionOrNull(initialSectionId) ?: error("时段不存在或已被删除")
-                        val master = local.observeCourse(section.courseId).first()
-                        effectiveTimetableId = master?.timetableId ?: effectiveTimetableId
+                        require(section.examDate == null) { "请在课程详情中管理考试时间" }
+                        val master = local.getCourseOrNull(section.courseId) ?: error("课程不存在")
+                        effectiveTimetableId = master.timetableId
                         _uiState.value = _uiState.value.copy(
-                            name = master?.name.orEmpty(),
-                            teacher = section.teacher.ifBlank { master?.teacher.orEmpty() },
+                            name = master.name,
+                            teacher = section.teacher.ifBlank { master.teacher },
                             room = section.room,
-                            dayOfWeek = section.dayOfWeek.toString(),
-                            startPeriod = section.startPeriod.toString(),
-                            endPeriod = section.endPeriod.toString(),
+                            dayOfWeek = section.dayOfWeek,
+                            startPeriod = section.startPeriod,
+                            endPeriod = section.endPeriod,
                             weeks = canonicalWeeks(section.rawWeekText)
                         )
                     }
                     initialMasterId > 0 -> {
-                        val master = local.observeCourse(initialMasterId).first()
-                        effectiveTimetableId = master?.timetableId ?: effectiveTimetableId
+                        val master = local.getCourseOrNull(initialMasterId) ?: error("课程不存在")
+                        effectiveTimetableId = master.timetableId
                         _uiState.value = _uiState.value.copy(
-                            name = master?.name.orEmpty(),
-                            teacher = master?.teacher.orEmpty()
+                            name = master.name,
+                            teacher = master.teacher
                         )
                     }
                 }
-            } catch (error: Throwable) {
+                val timetable = local.getTimetableOrNull(effectiveTimetableId) ?: error("课表不存在")
+                val configured = local.getPeriodConfigsFor(timetable).filterNot { it.isEmpty }
+                val state = _uiState.value
+                // 修改已有时段时，即使学校删改了作息表，也保留该时段原有的起止节次。
+                val legacy = if (initialSectionId > 0) {
+                    setOf(state.startPeriod, state.endPeriod)
+                        .filter { number -> number > 0 && configured.none { it.period == number } }
+                        .map { PeriodConfigEntity(period = it, startTime = "", endTime = "") }
+                } else emptyList()
+                val choices = (configured + legacy).sortedBy { it.period }
+                require(choices.isNotEmpty()) { "请先在设置中添加上课节次" }
+                val start = choices.minBy { kotlin.math.abs(it.period - state.startPeriod) }.period
+                val end = choices.minBy { kotlin.math.abs(it.period - state.endPeriod) }.period
+                _uiState.value = state.copy(periods = choices, startPeriod = start, endPeriod = end.coerceAtLeast(start))
+            } catch (error: Exception) {
                 _uiState.value = _uiState.value.copy(error = error.message ?: "无法加载课程信息")
             }
         }
@@ -101,9 +117,9 @@ class CourseEditorViewModel(
     fun setName(value: String) = update { copy(name = value, error = null) }
     fun setTeacher(value: String) = update { copy(teacher = value, error = null) }
     fun setRoom(value: String) = update { copy(room = value, error = null) }
-    fun setDay(value: String) = update { copy(dayOfWeek = value.filter(Char::isDigit), error = null) }
-    fun setStart(value: String) = update { copy(startPeriod = value.filter(Char::isDigit), error = null) }
-    fun setEnd(value: String) = update { copy(endPeriod = value.filter(Char::isDigit), error = null) }
+    fun setDay(day: Int) = update { copy(dayOfWeek = day, error = null) }
+    fun setStart(period: Int) = update { copy(startPeriod = period, endPeriod = maxOf(endPeriod, period), error = null) }
+    fun setEnd(period: Int) = update { copy(endPeriod = period, startPeriod = minOf(startPeriod, period), error = null) }
 
     fun setWeekDialogVisible(visible: Boolean) = update { copy(showWeekDialog = visible, error = null) }
 
@@ -133,18 +149,14 @@ class CourseEditorViewModel(
 
     fun save(onDone: () -> Unit) {
         val state = _uiState.value
-        if (state.busy) return
-        val dayValue = state.dayOfWeek.toIntOrNull()
-        val startValue = state.startPeriod.toIntOrNull()
-        val endValue = state.endPeriod.toIntOrNull()
+        if (state.busy || state.periods.isEmpty()) return
         val weekResult = WeekExpressionParser.parse(state.weeks, maxWeek = 30)
         val validationError = when {
             state.name.isBlank() -> "请填写课程名称"
-            dayValue == null || dayValue !in 1..7 -> "星期必须是 1-7"
-            startValue == null || endValue == null ||
-                startValue !in 1..PeriodConfigDefaults.periodCount || endValue !in 1..PeriodConfigDefaults.periodCount ->
-                "节次必须是 1-${PeriodConfigDefaults.periodCount}"
-            startValue > endValue -> "结束节次不能早于开始节次"
+            state.dayOfWeek !in 1..7 -> "请选择上课星期"
+            state.periods.none { it.period == state.startPeriod } || state.periods.none { it.period == state.endPeriod } ->
+                "请选择有效的上课节次"
+            state.startPeriod > state.endPeriod -> "结束节次不能早于开始节次"
             weekResult.warning != null -> weekResult.warning.message
             else -> null
         }
@@ -152,9 +164,6 @@ class CourseEditorViewModel(
             _uiState.value = state.copy(error = validationError)
             return
         }
-        val day = dayValue ?: return
-        val start = startValue ?: return
-        val end = endValue ?: return
         viewModelScope.launch {
             _uiState.value = state.copy(busy = true, error = null)
             runCatching {
@@ -162,9 +171,9 @@ class CourseEditorViewModel(
                     name = state.name.trim(),
                     sectionTeacher = state.teacher.trim(),
                     room = state.room.trim(),
-                    day = day,
-                    start = start,
-                    end = end,
+                    day = state.dayOfWeek,
+                    start = state.startPeriod,
+                    end = state.endPeriod,
                     rawWeeks = state.weeks.trim(),
                     weeks = weekResult.weeks,
                     state = state
@@ -195,6 +204,7 @@ class CourseEditorViewModel(
         if (state.sectionId > 0) {
             // 编辑已有时段：名称/教师写入主记录，时间/教室/周次写入时段。
             val section = local.getSectionOrNull(state.sectionId) ?: error("时段不存在或已被删除")
+            require(section.examDate == null) { "请在课程详情中管理考试时间" }
             val master = local.observeCourse(section.courseId).first() ?: error("课程不存在")
             local.updateCourse(master.copy(name = name, teacher = sectionTeacher.ifBlank { master.teacher }))
             local.updateSection(

@@ -26,6 +26,10 @@ object CourseIdentity {
         className: String?
     ): String = digest(listOf(source, name, teacher, room, day.toString(), periods, weeks, className))
 
+    /** 在同一考试课程内按绝对日期和时间排重，调整课表周次或考场不影响身份。 */
+    fun examKey(date: String, startTime: String, endTime: String): String =
+        digest(listOf("EXAM", date, startTime, endTime))
+
     private fun digest(parts: List<String?>): String {
         val joined = parts.joinToString("|")
         val bytes = MessageDigest.getInstance("SHA-256").digest(joined.toByteArray())

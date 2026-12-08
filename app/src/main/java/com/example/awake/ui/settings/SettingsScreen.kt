@@ -6,33 +6,41 @@ import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.content.ComponentName
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.ViewWeek
+import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Wifi
@@ -54,28 +62,27 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
-import com.example.awake.data.local.PeriodConfigDefaults
 import com.example.awake.data.local.PeriodConfigEntity
 import com.example.awake.data.local.PeriodConfigScopes
 import com.example.awake.data.local.PeriodConfigTarget
@@ -96,12 +103,8 @@ import com.example.awake.data.repository.ReminderSettingsStore
 import com.example.awake.domain.model.SchoolCode
 import com.example.awake.data.repository.TimetableSelectionStore
 import com.example.awake.data.repository.TimetableDisplaySettingsStore
-import com.example.awake.data.update.ApkUpdateSupport
 import com.example.awake.data.update.AppUpdateManager
-import com.example.awake.data.update.GitHubRelease
-import com.example.awake.data.update.GitHubReleaseChecker
 import com.example.awake.ui.theme.ThemeMode
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -121,6 +124,7 @@ fun SettingsScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     onBack: () -> Unit,
     updateManager: AppUpdateManager,
+    onMessages: () -> Unit,
     onLogin: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -145,14 +149,6 @@ fun SettingsScreen(
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showManualWidgetDialog by remember { mutableStateOf(false) }
     val updateState by updateManager.state.collectAsStateWithLifecycle()
-    val currentVersionName = updateState.currentVersionName
-    val currentVersionCode = updateState.currentVersionCode
-    val updateChecking = updateState.checking
-    val updateStatus = updateState.status
-    val latestRelease = updateState.latest
-    val showUpdateDialog = updateState.showUpdateDialog
-    val updateDownloading = updateState.downloading
-    val downloadProgress = updateState.downloadProgress
 
     LaunchedEffect(periodTarget) {
         val loaded = withContext(Dispatchers.IO) {
@@ -199,13 +195,7 @@ fun SettingsScreen(
         }
     }
 
-    var section by remember { mutableStateOf(SettingsSection.OVERVIEW) }
-    LaunchedEffect(updateState.openUpdateRequested) {
-        if (updateState.openUpdateRequested) {
-            section = SettingsSection.UPDATE
-            updateManager.consumeOpenUpdateRequest()
-        }
-    }
+    var section by rememberSaveable { mutableStateOf(SettingsSection.OVERVIEW) }
     val showOtherWeeks by displaySettings.showOtherWeeks.collectAsStateWithLifecycle()
     val periodsPerScreen by displaySettings.periodsPerScreen.collectAsStateWithLifecycle()
     val showCourseName by displaySettings.showCourseName.collectAsStateWithLifecycle()
@@ -277,29 +267,6 @@ fun SettingsScreen(
             sessionStates = sessionStates + (school to results)
             checkingSessions = false
         }
-    }
-
-    fun checkUpdate() {
-        updateManager.checkUpdate()
-    }
-
-    fun openInBrowser(url: String) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(Intent.createChooser(intent, "打开链接")) }
-            .onFailure {
-                // 打开浏览器失败只影响这条旁路；主下载状态仍在 updateManager 中。
-            }
-    }
-
-    /** 应用内下载新版 APK（带进度与 SHA-256 校验），完成后自动启动系统安装器。 */
-    fun startDownloadAndInstall(release: GitHubRelease) {
-        val url = release.apkUrl
-        if (url == null) {
-            openInBrowser(release.pageUrl)
-            return
-        }
-        updateManager.startDownload(release)
     }
 
     LaunchedEffect(section) {
@@ -380,7 +347,29 @@ fun SettingsScreen(
         status = if (enabled) "小组件息屏刷新已开启" else "小组件息屏刷新已关闭"
     }
 
-    Scaffold(topBar = {
+    fun navigateBack() {
+        when {
+            section == SettingsSection.OVERVIEW -> onBack()
+            section == SettingsSection.PERIODS && periodPage == PeriodTimePage.EDIT -> {
+                periodConfigs = savedPeriodConfigs
+                deleteTargetPeriod = null
+                periodPage = PeriodTimePage.LIST
+            }
+            else -> section = SettingsSection.OVERVIEW
+        }
+    }
+    BackHandler(enabled = section != SettingsSection.OVERVIEW, onBack = ::navigateBack)
+    val overviewScroll = rememberScrollState()
+    val pageScroll = if (section == SettingsSection.OVERVIEW) overviewScroll
+        else key(section, periodPage) { rememberScrollState() }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(status) {
+        status?.let {
+            snackbar.showSnackbar(it)
+            status = null
+        }
+    }
+    Scaffold(snackbarHost = { SnackbarHost(snackbar) }, topBar = {
         CenterAlignedTopAppBar(
             title = {
                 Text(
@@ -391,17 +380,7 @@ fun SettingsScreen(
                 )
             },
             navigationIcon = {
-                IconButton(onClick = {
-                    when {
-                        section == SettingsSection.OVERVIEW -> onBack()
-                        section == SettingsSection.PERIODS && periodPage == PeriodTimePage.EDIT -> {
-                            periodConfigs = savedPeriodConfigs
-                            deleteTargetPeriod = null
-                            periodPage = PeriodTimePage.LIST
-                        }
-                        else -> section = SettingsSection.OVERVIEW
-                    }
-                }) {
+                IconButton(onClick = ::navigateBack) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "返回")
                 }
             },
@@ -416,157 +395,108 @@ fun SettingsScreen(
         )
     }) { padding ->
         Column(
-            modifier = Modifier
-                .padding(padding)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .pointerInput(section, periodPage) {
-                    detectTapGestures(onTap = {
-                        if (
-                            section == SettingsSection.PERIODS &&
-                            periodPage == PeriodTimePage.EDIT
-                        ) {
-                            deleteTargetPeriod = null
-                        }
-                    })
-                }
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(padding).fillMaxSize().wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = 640.dp).fillMaxWidth().verticalScroll(pageScroll)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             when (section) {
                 SettingsSection.OVERVIEW -> {
-                    Text("当前版本坚持本地优先：不保存密码、CAS ticket 或 Cookie，不上传课表。")
-                    Text("课表与提醒", style = MaterialTheme.typography.titleMedium)
-                    SettingsOption(
-                        title = "课前提醒",
-                        subtitle = if (reminderEnabled) "已开启 · 提前 ${minutesBefore} 分钟提醒" else "已关闭 · 仅使用本设备本地课表",
-                        onClick = { section = SettingsSection.REMINDERS }
-                    )
-                    SettingsOption(
-                        title = "上课时间",
-                        subtitle = "按学校/校区分别设置 · 华南理工 / 暨南大学",
-                        onClick = { section = SettingsSection.PERIODS }
-                    )
-                    SettingsOption(
-                        title = "课表显示",
-                        subtitle = if (showOtherWeeks) "非本周课程半透明显示 · 已开启" else "只显示本周课程 · 已关闭",
-                        onClick = { section = SettingsSection.DISPLAY }
-                    )
-                    SettingsOption(
-                        title = "小组件设置",
-                        subtitle = "桌面添加 · 息屏刷新${if (widgetScreenOffRefresh) "已开启" else "已关闭"}",
-                        onClick = { section = SettingsSection.WIDGET }
-                    )
-                    SettingsOption(
-                        title = "课表纵向拉伸",
-                        subtitle = "当前约一屏 $periodsPerScreen 节 · 可调整",
-                        onClick = {
+                    SettingsGroup("我的课表") {
+                        SettingsOption(Icons.Default.ViewWeek, "课表显示",
+                            if (showOtherWeeks) "非本周课程半透明显示" else "仅显示本周课程"
+                        ) { section = SettingsSection.DISPLAY }
+                        SettingsOption(Icons.Default.Schedule, "上课时间", "按学校和校区设置每节课的时间") {
+                            section = SettingsSection.PERIODS
+                        }
+                        SettingsOption(Icons.Default.SwapVert, "课表纵向拉伸", "每屏约显示 ${periodsPerScreen} 节课") {
                             displaySettings.requestShowLengthEditor()
                             onBack()
                         }
-                    )
-                    Text("外观", style = MaterialTheme.typography.titleMedium)
-                    SettingsOption(
-                        title = "深色模式",
-                        subtitle = "当前：${currentThemeMode.title}",
-                        onClick = { section = SettingsSection.APPEARANCE }
-                    )
-                    Text("教务账号和数据", style = MaterialTheme.typography.titleMedium)
-                    SettingsOption(
-                        title = "会话与本地数据",
-                        subtitle = "重新登录、退出登录或清除本地数据",
-                        onClick = { section = SettingsSection.ACCOUNT }
-                    )
-                    Text("关于与更新", style = MaterialTheme.typography.titleMedium)
-                    SettingsOption(
-                        title = "检查更新",
-                        subtitle = if (currentVersionName.isBlank()) {
-                            "通过 GitHub Releases 检查最新版本"
-                        } else {
-                            "当前版本 $currentVersionName · 通过 GitHub Releases 检测"
-                        },
-                        onClick = { section = SettingsSection.UPDATE }
-                    )
+                    }
+                    SettingsGroup("提醒与桌面") {
+                        SettingsOption(Icons.Default.NotificationsNone, "课前提醒",
+                            if (reminderEnabled) "上课前 ${minutesBefore} 分钟通知" else "已关闭"
+                        ) { section = SettingsSection.REMINDERS }
+                        SettingsOption(Icons.Default.Widgets, "小组件设置",
+                            if (widgetScreenOffRefresh) "息屏时回到当前周" else "息屏刷新已关闭"
+                        ) { section = SettingsSection.WIDGET }
+                    }
+                    SettingsGroup("应用与数据") {
+                        SettingsOption(Icons.Default.Contrast, "深色模式", currentThemeMode.title) {
+                            section = SettingsSection.APPEARANCE
+                        }
+                        SettingsOption(Icons.Default.ManageAccounts, "会话与本地数据", "管理教务登录和本机课表") {
+                            section = SettingsSection.ACCOUNT
+                        }
+                        SettingsOption(Icons.Default.SystemUpdate, "检查更新",
+                            when {
+                                updateState.downloading -> "正在下载新版本"
+                                updateState.hasUnreadMessages -> "有未读更新消息"
+                                else -> "当前版本 ${updateState.currentVersionName}"
+                            },
+                            onClick = onMessages
+                        )
+                    }
                     Text(
-                        "通知和小组件只消费当前选中的本地课表；网络失败时不会覆盖旧数据。",
+                        "课表保存在本机，提醒和桌面小组件使用当前选中的课表。",
+                        modifier = Modifier.padding(horizontal = 4.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
                 SettingsSection.REMINDERS -> {
-                    Text("课前提醒", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "通知只使用当前设备上的本地课表。开启后，课表更新或提醒时间变化会自动重新安排通知。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(if (reminderEnabled) "已开启" else "已关闭")
-                        Switch(
-                            checked = reminderEnabled,
-                            onCheckedChange = { checked ->
-                                if (checked) enableReminder()
-                                else {
-                                    reminderEnabled = false
-                                    store.setEnabled(false)
-                                    reminderCoordinator.cancelAll()
-                                    status = "课前提醒已关闭"
-                                }
+                    SettingsGroup("通知") {
+                        PreferenceSwitch("课前提醒", reminderEnabled, "按当前课表的上课时间发送通知") { enabled ->
+                            if (enabled) enableReminder()
+                            else {
+                                reminderEnabled = false
+                                store.setEnabled(false)
+                                reminderCoordinator.cancelAll()
+                                status = "课前提醒已关闭"
                             }
-                        )
+                        }
                     }
-                    Text("提醒时间", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ReminderSettingsStore.ALLOWED_MINUTES.sorted().forEach { option ->
-                            OutlinedButton(
-                                onClick = {
-                                    minutesBefore = option
-                                    store.setMinutesBefore(option)
-                                    if (reminderEnabled) scope.launch { reminderCoordinator.rescheduleSelected() }
-                                    status = "已设置为提前 ${option} 分钟提醒"
-                                },
-                                enabled = reminderEnabled || option == minutesBefore
-                            ) {
-                                Text("${option} 分钟")
+                    SettingsGroup("提前多久提醒") {
+                        Column(Modifier.selectableGroup()) {
+                            ReminderSettingsStore.ALLOWED_MINUTES.sorted().forEach { option ->
+                                val selected = minutesBefore == option
+                                Row(
+                                    Modifier.fillMaxWidth().selectable(
+                                        selected = selected,
+                                        enabled = reminderEnabled,
+                                        role = Role.RadioButton,
+                                        onClick = {
+                                            minutesBefore = option
+                                            store.setMinutesBefore(option)
+                                            scope.launch { reminderCoordinator.rescheduleSelected() }
+                                        }
+                                    ).heightIn(min = 48.dp).padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    RadioButton(selected = selected, onClick = null, enabled = reminderEnabled)
+                                    Text("${option} 分钟", color = if (reminderEnabled) MaterialTheme.colorScheme.onSurface
+                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
+                                }
                             }
                         }
                     }
                 }
 
                 SettingsSection.WIDGET -> {
-                    Text("小组件", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "添加桌面小组件后，刷新会把浏览过的周次按当天日期拉回当前周。",
+                        "在桌面查看当前课表，点按小组件可打开对应周次。",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Button(
-                        onClick = ::addDesktopWidget,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    Button(onClick = ::addDesktopWidget, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Default.Add, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
                         Text("添加桌面小组件")
                     }
-                    Text("刷新设置", style = MaterialTheme.typography.titleMedium)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("息屏刷新")
-                            Text(
-                                "屏幕关闭时回到当前周",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = widgetScreenOffRefresh,
-                            onCheckedChange = ::setWidgetScreenOffRefresh
-                        )
+                    SettingsGroup("刷新设置") {
+                        PreferenceSwitch("息屏刷新", widgetScreenOffRefresh, "屏幕关闭时回到当前周", ::setWidgetScreenOffRefresh)
                     }
                 }
 
@@ -658,8 +588,7 @@ fun SettingsScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 8.dp)
-                                            .alpha(if (config.isEmpty) 0.55f else 1f),
+                                            .padding(vertical = 8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Row(
@@ -667,29 +596,18 @@ fun SettingsScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
+                                            Text("第${config.period}节课", modifier = Modifier.weight(1f))
                                             if (deleteTargetPeriod == config.period) {
-                                                Icon(
-                                                    Icons.Default.Close,
-                                                    contentDescription = "删除",
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier
-                                                        .clickable { removePeriod(config.period) }
-                                                        .padding(end = 4.dp)
-                                                )
+                                                IconButton(onClick = { removePeriod(config.period) }) {
+                                                    Icon(Icons.Default.DeleteForever, "删除第${config.period}节", tint = MaterialTheme.colorScheme.error)
+                                                }
                                             }
-                                            Text(
-                                                "第${config.period}节课",
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .pointerInput(config.period) {
-                                                        detectTapGestures(
-                                                            onLongPress = {
-                                                                deleteTargetPeriod =
-                                                                    if (deleteTargetPeriod == config.period) null else config.period
-                                                            }
-                                                        )
-                                                    }
-                                            )
+                                            IconButton(onClick = {
+                                                deleteTargetPeriod = if (deleteTargetPeriod == config.period) null else config.period
+                                            }) {
+                                                Icon(Icons.Default.MoreHoriz,
+                                                    if (deleteTargetPeriod == config.period) "收起第${config.period}节选项" else "展开第${config.period}节选项")
+                                            }
                                         }
                                         if (config.isEmpty) {
                                             OutlinedTextField(
@@ -792,98 +710,50 @@ fun SettingsScreen(
                 }
 
                 SettingsSection.DISPLAY -> {
-                    Text("课表显示", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "选择课表卡片和桌面小组件中显示的信息。课程详情中的完整数据不会受到影响。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    DisplayToggle(
-                        title = "课程名称",
-                        checked = showCourseName,
-                        onCheckedChange = {
+                    SettingsGroup("卡片内容") {
+                        PreferenceSwitch("课程名称", showCourseName) {
                             displaySettings.setShowCourseName(it)
                             AwakeWidgetUpdater.requestUpdate(context, resetToCurrentWeek = false)
                         }
-                    )
-                    DisplayToggle(
-                        title = "教师",
-                        checked = showTeacher,
-                        onCheckedChange = {
+                        PreferenceSwitch("教师", showTeacher) {
                             displaySettings.setShowTeacher(it)
                             AwakeWidgetUpdater.requestUpdate(context, resetToCurrentWeek = false)
                         }
-                    )
-                    DisplayToggle(
-                        title = "上课地点",
-                        checked = showRoom,
-                        onCheckedChange = {
+                        PreferenceSwitch("上课地点", showRoom) {
                             displaySettings.setShowRoom(it)
                             AwakeWidgetUpdater.requestUpdate(context, resetToCurrentWeek = false)
                         }
+                    }
+                    Text(
+                        "同时应用于课表和桌面小组件。点开课程仍可查看完整详情。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    SettingsOption(
-                        title = "课表纵向拉伸",
-                        subtitle = "当前约一屏 $periodsPerScreen 节",
-                        onClick = {
+                    SettingsGroup("课表布局") {
+                        PreferenceSwitch("显示非本周课程", showOtherWeeks, "以半透明显示其他周次的课程") {
+                            displaySettings.setShowOtherWeeks(it)
+                        }
+                        SettingsOption(Icons.Default.SwapVert, "课表纵向拉伸", "每屏约显示 ${periodsPerScreen} 节课") {
                             displaySettings.requestShowLengthEditor()
                             onBack()
                         }
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(if (showOtherWeeks) "非本周课程半透明显示" else "仅显示本周课程")
-                        Switch(
-                            checked = showOtherWeeks,
-                            onCheckedChange = { enabled ->
-                                displaySettings.setShowOtherWeeks(enabled)
-                                status = if (enabled) "已开启非本周课程半透明显示" else "已关闭非本周课程显示"
-                            }
-                        )
                     }
                 }
 
                 SettingsSection.APPEARANCE -> {
-                    Text("深色模式", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "「跟随系统」会随系统深色/浅色自动切换；选择浅色或深色则始终使用该外观。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    ThemeMode.entries.forEach { mode ->
-                        val selected = mode == currentThemeMode
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onThemeModeChange(mode) },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(
-                                    selected = selected,
-                                    onClick = { onThemeModeChange(mode) }
-                                )
-                                Column(modifier = Modifier.padding(start = 8.dp)) {
+                    SettingsGroup("选择外观") {
+                        Column(Modifier.selectableGroup()) {
+                            ThemeMode.entries.forEach { mode ->
+                                val selected = mode == currentThemeMode
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().selectable(
+                                        selected = selected, role = Role.RadioButton, onClick = { onThemeModeChange(mode) }
+                                    ).heightIn(min = 56.dp).padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(selected = selected, onClick = null)
                                     Text(mode.title, style = MaterialTheme.typography.bodyLarge)
-                                    Text(
-                                        when (mode) {
-                                            ThemeMode.SYSTEM -> "随系统设置自动切换"
-                                            ThemeMode.LIGHT -> "始终使用浅色外观"
-                                            ThemeMode.DARK -> "始终使用深色外观"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
                             }
                         }
@@ -928,82 +798,6 @@ fun SettingsScreen(
                     }
                 }
 
-                SettingsSection.UPDATE -> {
-                    Text("检查更新", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "通过 GitHub Releases 检测最新版本（仓库：SCUT-HJM/awake）。国内网络访问 GitHub 可能不稳定，检查失败时可手动到 Releases 页面查看。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("当前版本 $currentVersionName", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                updateStatus ?: "点击下方按钮检查是否有新版本",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(
-                                onClick = ::checkUpdate,
-                                enabled = !updateChecking && !updateDownloading,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(if (updateChecking) "正在检查…" else "检查更新")
-                            }
-                            latestRelease
-                                ?.takeIf {
-                                    GitHubReleaseChecker.hasUpdate(it.versionCode, currentVersionCode)
-                                }
-                                ?.let { release ->
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(
-                                            "${release.versionName} 更新内容",
-                                            style = MaterialTheme.typography.titleSmall
-                                        )
-                                        Text(
-                                            release.notes,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            if (updateDownloading) {
-                                LinearProgressIndicator(
-                                    progress = { downloadProgress },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Text(
-                                    if (downloadProgress < 1f) {
-                                        "正在下载 ${(downloadProgress * 100).toInt()}%…"
-                                    } else {
-                                        "正在校验文件完整性…"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                    latestRelease?.let { release ->
-                        if (GitHubReleaseChecker.hasUpdate(release.versionCode, currentVersionCode) && !showUpdateDialog) {
-                            OutlinedButton(
-                                onClick = { updateManager.showUpdateDialog() },
-                                enabled = !updateDownloading,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("发现新版本 ${release.versionName} · 查看更新内容")
-                            }
-                        }
-                    }
-                    TextButton(onClick = { openInBrowser("https://github.com/SCUT-HJM/awake/releases") }) {
-                        Text("在浏览器打开 GitHub Releases 页面")
-                    }
-                }
-            }
-            status?.let {
-                Text(it, color = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -1067,34 +861,6 @@ fun SettingsScreen(
         )
     }
 
-    latestRelease?.takeIf { showUpdateDialog }?.let { release ->
-        AlertDialog(
-            onDismissRequest = { updateManager.dismissUpdateDialog() },
-            title = { Text("发现新版本 ${release.versionName}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("当前版本：$currentVersionName")
-                    Text(
-                        release.notes,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    TextButton(
-                        onClick = {
-                            updateManager.dismissUpdateDialog()
-                            openInBrowser(release.apkUrl ?: release.pageUrl)
-                        }
-                    ) { Text("改用浏览器下载") }
-                }
-            },
-            dismissButton = { TextButton(onClick = { updateManager.dismissUpdateDialog() }) { Text("稍后") } },
-            confirmButton = {
-                Button(
-                    onClick = { startDownloadAndInstall(release) },
-                    enabled = !updateDownloading
-                ) { Text(if (updateDownloading) "正在下载…" else "下载并安装") }
-            }
-        )
-    }
 }
 
 @Composable
@@ -1202,52 +968,5 @@ private enum class SettingsSection(val title: String) {
     DISPLAY("课表显示"),
     WIDGET("小组件设置"),
     APPEARANCE("深色模式"),
-    ACCOUNT("会话与本地数据"),
-    UPDATE("检查更新")
-}
-
-@Composable
-private fun DisplayToggle(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(title)
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-@Composable
-private fun SettingsOption(
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Text("›", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+    ACCOUNT("会话与本地数据")
 }

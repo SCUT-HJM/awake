@@ -6,13 +6,24 @@ import com.example.awake.data.local.CourseEntity
 import com.example.awake.data.local.CourseSectionEntity
 import com.example.awake.data.repository.LocalTimetableRepository
 import com.example.awake.data.repository.ReminderCoordinator
+import com.example.awake.data.widget.parseTimetableDate
+import java.time.LocalDate
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+internal data class RelatedSessionSchedule(
+    val sections: List<CourseSectionEntity> = emptyList(),
+    val termStart: LocalDate? = null
+)
+
 /**
- * 课程详情 = 课程主记录 + 全部时段。
+ * 详情提供课程主记录、上课时段和独立保存的实验课及考试。
  * 主记录名称/教师影响整门课；时间/教室/周次在具体时段上编辑。
  */
 class CourseDetailViewModel(
@@ -24,6 +35,14 @@ class CourseDetailViewModel(
         local.observeCourse(courseId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val sections: StateFlow<List<CourseSectionEntity>> =
         local.observeSections(courseId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val relatedSessions = course.flatMapLatest { current ->
+        if (current == null) flowOf(RelatedSessionSchedule())
+        else combine(local.observeRelatedSessionSections(current), local.observeTimetable(current.timetableId)) { sessions, timetable ->
+            RelatedSessionSchedule(sessions, parseTimetableDate(timetable?.startDate))
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RelatedSessionSchedule())
 
     fun saveMaster(course: CourseEntity, onDone: () -> Unit) = viewModelScope.launch {
         local.updateCourse(course)

@@ -1,28 +1,31 @@
 package com.example.awake.ui.importterm
 
+import com.example.awake.ui.components.TimetableSyncReviewDialog
+
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
@@ -31,7 +34,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -48,9 +50,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +64,8 @@ import com.example.awake.data.local.JnuCampus
 import com.example.awake.domain.model.SchoolCode
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
+
+private enum class ImportMethod { SCHOOL, JSON, BLANK }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,13 +80,33 @@ fun TermImportScreen(
     var showCustomTermDialog by remember { mutableStateOf(false) }
     var jsonText by remember { mutableStateOf("") }
     var blankLabel by remember { mutableStateOf("") }
-    var importSectionExpanded by remember { mutableStateOf(true) }
-    var jsonSectionExpanded by remember { mutableStateOf(false) }
-    var blankSectionExpanded by remember { mutableStateOf(false) }
     var termMenuExpanded by remember { mutableStateOf(false) }
     var academicYearMenuExpanded by remember { mutableStateOf(false) }
     var semesterMenuExpanded by remember { mutableStateOf(false) }
     var campusMenuExpanded by remember { mutableStateOf(false) }
+    val staged = state.terms.filter { it.selected }
+    val focused = staged.firstOrNull { it.key == state.focusedTermKey } ?: staged.lastOrNull()
+    var addingAnother by rememberSaveable(focused?.key, focused?.previewed) { mutableStateOf(false) }
+    val showSources = focused == null || addingAnother
+    var method by rememberSaveable(showSources) { mutableStateOf(ImportMethod.SCHOOL) }
+    val focus = LocalFocusManager.current
+    val sourceList = rememberLazyListState()
+    val reviewList = rememberLazyListState()
+    LaunchedEffect(showSources, focused?.key) {
+        focus.clearFocus()
+        if (!showSources) reviewList.scrollToItem(0)
+    }
+
+    fun navigateBack() {
+        when {
+            showSources && method != ImportMethod.SCHOOL -> method = ImportMethod.SCHOOL
+            addingAnother && focused != null -> addingAnother = false
+            else -> onBack()
+        }
+    }
+    BackHandler(enabled = state.busy || (showSources && method != ImportMethod.SCHOOL) || (addingAnother && focused != null)) {
+        if (!state.busy) navigateBack()
+    }
 
     // 刚从官方登录页返回时，导入页可能已缓存过一次失败状态；这里在登录态
     // 从 false 变为 true 后强制重新读取一次学年列表。
@@ -91,93 +117,55 @@ fun TermImportScreen(
     }
 
     Scaffold(
+        modifier = Modifier.imePadding(),
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text("选择导入课表") },
+                title = { Text(when {
+                    !showSources -> "核对待导入课表"
+                    method == ImportMethod.JSON -> "JSON 导入"
+                    method == ImportMethod.BLANK -> "新建空课表"
+                    else -> "选择导入课表"
+                }) },
                 navigationIcon = {
-                    IconButton(onClick = onBack, enabled = !state.busy) {
+                    IconButton(onClick = ::navigateBack, enabled = !state.busy) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showCustomTermDialog = true }, enabled = !state.busy) {
+                    if (showSources && method == ImportMethod.SCHOOL) IconButton(onClick = { showCustomTermDialog = true }, enabled = !state.busy && state.previewingTermKey == null) {
                         Icon(Icons.Default.Add, contentDescription = "添加自定义学期")
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (staged.isNotEmpty() || state.status != null) {
+                ImportActionBar(
+                    staged = staged,
+                    status = state.status,
+                    showSources = showSources,
+                    busy = state.busy,
+                    enabled = !state.busy && state.previewingTermKey == null,
+                    onAction = { if (showSources) addingAnother = false else viewModel.import(onDone) }
+                )
+            }
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 8.dp, bottom = 28.dp),
+            modifier = Modifier.fillMaxWidth().padding(padding),
+            state = if (showSources) sourceList else reviewList,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
-                ImportSection(
-                    title = "教务系统导入",
-                    expanded = importSectionExpanded,
-                    onExpandedChange = { importSectionExpanded = it }
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                state.selectedSchool.displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            TextButton(onClick = onSwitchSchool, enabled = !state.busy && state.previewingTermKey == null) {
-                                Text("切换")
-                            }
-                        }
-                        val sessionColor = when (state.sessionStatus) {
-                            SessionUiStatus.AVAILABLE -> MaterialTheme.colorScheme.primary
-                            SessionUiStatus.CHECKING -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.error
-                        }
-                        val sessionIcon = when (state.sessionStatus) {
-                            SessionUiStatus.AVAILABLE -> Icons.Default.Check
-                            SessionUiStatus.CHECKING -> Icons.Default.Refresh
-                            SessionUiStatus.NETWORK_ERROR -> Icons.Default.CloudOff
-                            else -> Icons.Default.ErrorOutline
-                        }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = sessionColor.copy(alpha = 0.12f),
-                            shape = MaterialTheme.shapes.large
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(sessionIcon, contentDescription = null, tint = sessionColor)
-                                Column {
-                                    Text(
-                                        when (state.sessionStatus) {
-                                            SessionUiStatus.CHECKING -> "正在检查教务会话…"
-                                            SessionUiStatus.AVAILABLE -> "教务系统会话可用"
-                                            SessionUiStatus.UNAVAILABLE -> "教务会话已失效"
-                                            SessionUiStatus.NETWORK_ERROR -> "教务系统网络不可用"
-                                            SessionUiStatus.SERVER_ERROR -> "教务系统暂时不可用"
-                                        },
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = sessionColor
-                                    )
-                                    Text(
-                                        state.sessionDetail ?: "选择学期并获取课程，获取成功后才会加入待导入列表",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                        if (!state.isLoggedIn) {
-                            OutlinedButton(
-                                onClick = { onLogin(state.selectedSchool.code) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("未登录 · 前往官方页面登录") }
-                        }
+            if (showSources) {
+                if (method == ImportMethod.SCHOOL) {
+                    item {
+                        SchoolImportHeader(state, onSwitchSchool,
+                            onLogin = { onLogin(state.selectedSchool.code) },
+                            onRetry = { viewModel.loadAcademicYears(force = true) })
+                    }
+                    if (state.sessionStatus == SessionUiStatus.AVAILABLE) item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (state.selectedSchool == SchoolCode.JNU) {
                             SelectorField(
                                 label = "校区 *",
@@ -216,50 +204,43 @@ fun TermImportScreen(
                             onFetch = viewModel::previewSelectedTerm,
                             onRefresh = { viewModel.loadAcademicYears(force = true) }
                         )
+                        }
                     }
-                }
-            }
-            item {
-                ImportSection(
-                    title = "JSON 导入",
-                    expanded = jsonSectionExpanded,
-                    onExpandedChange = { jsonSectionExpanded = it }
-                ) {
+                    item { Text("其他导入方式", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    item {
+                        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                            Column {
+                                MethodRow(Icons.Default.Code, "JSON 导入", "使用别人分享的课表") { method = ImportMethod.JSON }
+                                MethodRow(Icons.Default.CalendarToday, "新建空课表", "自己安排课程") { method = ImportMethod.BLANK }
+                            }
+                        }
+                    }
+                } else if (method == ImportMethod.JSON) item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "粘贴其他设备分享的课表 JSON 文本，解析后暂存到下方「待导入课表」列表，统一执行导入。",
+                            "粘贴分享的 JSON 文本，解析后可核对课程。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedTextField(
                             value = jsonText,
                             onValueChange = { jsonText = it },
+                            enabled = !state.busy,
                             label = { Text("课表 JSON") },
                             minLines = 4,
                             maxLines = 8,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
-                            onClick = {
-                                // 异步解析+暂存；结果通过状态栏展示。
-                                viewModel.stageJsonText(jsonText)
-                                jsonText = ""
-                            },
-                            enabled = !state.busy && jsonText.isNotBlank(),
+                            onClick = { viewModel.stageJsonText(jsonText) },
+                            enabled = !state.busy && state.previewingTermKey == null && jsonText.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("暂存到待导入") }
                     }
-                }
-            }
-            item {
-                ImportSection(
-                    title = "新建空课表",
-                    expanded = blankSectionExpanded,
-                    onExpandedChange = { blankSectionExpanded = it }
-                ) {
+                } else item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "创建一份空白手动课表（暂存到「待导入课表」后统一导入；可在周视图点击空白时段添加课程）。",
+                            "先填课表名称，导入后可在周视图点空白时段添加课程。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -275,97 +256,60 @@ fun TermImportScreen(
                                 viewModel.stageBlankTable(blankLabel)
                                 blankLabel = ""
                             },
-                            enabled = !state.busy && blankLabel.isNotBlank(),
+                            enabled = !state.busy && state.previewingTermKey == null && blankLabel.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("暂存到待导入") }
                     }
                 }
-            }
-            if (state.terms.any { it.selected }) {
+            } else if (focused != null) {
+                if (state.mode == ImportMode.OVERWRITE) {
+                    item {
+                        Text(
+                            "将替换${state.overwriteTargetLabel?.let { "“$it”" } ?: "当前课表"}，提交前需要再次确认。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 item {
                     TermDropdownPicker(
-                        terms = state.terms.filter { it.selected },
+                        terms = staged,
+                        current = focused,
                         expanded = termMenuExpanded,
-                        enabled = !state.busy && !state.loadingAcademicYears,
+                        enabled = !state.busy && state.previewingTermKey == null,
                         onExpandedChange = { termMenuExpanded = it },
                         onSelect = viewModel::focusTerm,
-                        onRemove = viewModel::removeCustomTerm,
-                        title = "待导入课表"
+                        onRemove = viewModel::removeCustomTerm
+                    )
+                }
+                item(key = "review-${focused.key}") {
+                    if (focused.isBlank) {
+                        Text("这是一份空课表，导入后可在周视图添加课程。", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        CourseSelectionSection(
+                            term = focused,
+                            enabled = !state.busy && state.previewingTermKey == null,
+                            onRetry = { viewModel.previewTerm(focused.key) },
+                            onToggleAll = { viewModel.toggleAllCourses(focused.key) },
+                            onToggleCourse = { viewModel.toggleCourse(focused.key, it) }
+                        )
+                    }
+                }
+                item(key = "edit-${focused.key}") {
+                    SelectedTermEditor(
+                        term = focused,
+                        enabled = !state.busy && state.previewingTermKey == null,
+                        onLabelChange = { viewModel.setTermLabel(focused.key, it) },
+                        onStartDateChange = { viewModel.setTermStartDate(focused.key, it) },
+                        onDelete = { viewModel.removeCustomTerm(focused.key) }
                     )
                 }
                 item {
-                    val selectedTerms = state.terms.filter { it.selected }
-                    // 批量导入时底部展示所有已选课表的课程总和（按“门”统计），
-                    // 空课表无课程，JSON/教务按已勾选的课程统计。
-                    val totalPendingCourses = selectedTerms.sumOf { term ->
-                        if (term.isBlank) 0 else term.courses
-                            .filter { it.selected }
-                            .distinctBy { it.masterKey }
-                            .size
-                    }
-                    Text(
-                        when {
-                            state.mode == ImportMode.OVERWRITE ->
-                                "覆盖模式：只保留一份待导入课表，导入时将替换当前课表" +
-                                    (state.overwriteTargetLabel?.let { "“$it”" } ?: "") +
-                                    "；已保留 ${selectedTerms.size} 份 · 共 $totalPendingCourses 门课程"
-                            else -> "已选 ${selectedTerms.size} 个学期课表 · 共 $totalPendingCourses 门课程；可继续查询并添加其他学期"
-                        },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                // 导入多个课表时只展示聚焦选中的一份（默认最近添加的），
-                // 通过上方列表切换查看，避免一次性堆叠全部编辑卡片。
-                val focusedTerm = state.terms.firstOrNull { it.key == state.focusedTermKey }
-                    ?.takeIf { it.selected }
-                    ?: state.terms.filter { it.selected }.lastOrNull()
-                focusedTerm?.let { term ->
-                    item(key = "selected-${term.key}") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SelectedTermEditor(
-                                term = term,
-                                enabled = !state.busy && state.previewingTermKey == null,
-                                onLabelChange = { viewModel.setTermLabel(term.key, it) },
-                                onStartDateChange = { viewModel.setTermStartDate(term.key, it) },
-                                onDelete = { viewModel.removeCustomTerm(term.key) }
-                            )
-                            if (term.isBlank) {
-                                Text(
-                                    "空课表：无需选择课程，导入即创建/清空课表。",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                CourseSelectionSection(
-                                    term = term,
-                                    enabled = !state.busy && state.previewingTermKey == null,
-                                    onRetry = { viewModel.previewTerm(term.key) },
-                                    onToggleAll = { viewModel.toggleAllCourses(term.key) },
-                                    onToggleCourse = { viewModel.toggleCourse(term.key, it) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            item {
-                Button(
-                    onClick = { viewModel.import(onDone) },
-                    enabled = !state.busy && state.terms.any { it.selected },
-                    modifier = Modifier.fillMaxWidth().height(50.dp)
-                ) {
-                    Text(if (state.busy) "正在导入…" else "导入已选课表")
-                }
-            }
-            item {
-                state.status?.let {
-                    Text(
-                        it,
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    OutlinedButton(
+                        onClick = { addingAnother = true },
+                        enabled = !state.busy && state.previewingTermKey == null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (state.mode == ImportMode.OVERWRITE) "重新选择课表" else "继续添加课表") }
                 }
             }
         }
@@ -381,43 +325,11 @@ fun TermImportScreen(
     }
 
     state.pendingSyncConfirmation?.let { request ->
-        val accountText = listOfNotNull(
-            request.ownerStudentName,
-            request.ownerStudentIdMasked
-        ).joinToString(" · ")
-        AlertDialog(
-            onDismissRequest = viewModel::cancelSyncConfirmation,
-            title = { Text("确认导入这份课表？") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (request.ownerRequired) {
-                        Text(
-                            "这是旧版导入的课表，还没有记录属主。当前登录账号是" +
-                                "${accountText.ifBlank { "未知账号" }}。请确认它就是这份课表的主人。"
-                        )
-                    }
-                    if (request.contentRequired) {
-                        Text(
-                            if (request.ownerRequired) {
-                                "同时发现新拉取的教务课程与现有教务课程内容不一致。请核对后确认更新，实验课和手动课程会保留。"
-                            } else {
-                                "新拉取的教务课程与现有教务课程内容不一致。请核对后确认更新，实验课和手动课程会保留。"
-                            }
-                        )
-                    }
-                    Text(
-                        "取消不会更新课表。仅新增实验课或手动课程不会触发内容确认。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::cancelSyncConfirmation) { Text("取消") }
-            },
-            confirmButton = {
-                Button(onClick = { viewModel.confirmSyncConfirmation(onDone) }) { Text("确认导入") }
-            }
+        TimetableSyncReviewDialog(
+            request = request,
+            confirmLabel = "确认导入",
+            onDismiss = viewModel::cancelSyncConfirmation,
+            onConfirm = { viewModel.confirmSyncConfirmation(onDone) }
         )
     }
 
@@ -507,6 +419,11 @@ private fun AcademicTermSelector(
                     Icon(Icons.Default.Refresh, contentDescription = "重新读取学年列表")
                 }
             }
+            if (state.academicYears.isEmpty()) {
+                Text(if (state.loadingAcademicYears) "正在读取学年…" else "暂无可用学年。可刷新列表或通过右上角添加学期。",
+                    style = MaterialTheme.typography.bodyMedium)
+                return@Column
+            }
             SelectorField(
                 label = "学年",
                 value = year?.label ?: if (state.loadingAcademicYears) "正在读取…" else "暂未读取到学年",
@@ -548,13 +465,6 @@ private fun AcademicTermSelector(
             if (state.selectedSchool == SchoolCode.JNU && state.selectedCampus == null) {
                 Text(
                     "暨南大学必须选择校区，用于匹配本部/番禺上课时间。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-            if (state.academicYears.isEmpty() && !state.loadingAcademicYears) {
-                Text(
-                    "暂时无法读取学年列表，请点击右上角刷新重试；也可使用 + 添加自定义学期。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
@@ -633,25 +543,19 @@ private fun SelectorField(
 @Composable
 private fun TermDropdownPicker(
     terms: List<ImportTermOption>,
+    current: ImportTermOption,
     expanded: Boolean,
     enabled: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onSelect: (String) -> Unit,
-    onRemove: (String) -> Unit,
-    title: String = "选择课表"
+    onRemove: (String) -> Unit
 ) {
-    val selected = terms.filter { it.selected }
-    val summary = when {
-        selected.isEmpty() -> "暂未获取课表"
-        selected.size == 1 -> selected.first().label
-        else -> "已获取 ${selected.size} 个学期课表"
-    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            Text("管理", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-        }
+        Text(
+            "当前核对 · 共 ${terms.size} 份",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
         Box {
             Surface(
                 modifier = Modifier
@@ -669,11 +573,11 @@ private fun TermDropdownPicker(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        summary,
+                        current.label.ifBlank { current.title },
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (selected.isEmpty()) FontWeight.Normal else FontWeight.Medium,
-                        color = if (selected.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -699,34 +603,26 @@ private fun TermDropdownPicker(
                                 .heightIn(max = 404.dp)
                                 .verticalScroll(rememberScrollState())
                         ) {
-                            if (terms.isEmpty()) {
-                                Text(
-                                    "还没有加入课表，请先在上方查询并获取实际课程",
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                            terms.forEach { term ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(term.label.ifBlank { term.title }, style = MaterialTheme.typography.bodyLarge)
+                                            Text(
+                                                term.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    },
+                                    trailingIcon = {
+                                        // 只有垃圾桶图标触发删除；点击行其余位置只切换查看焦点。
+                                        IconButton(onClick = { onRemove(term.key) }) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = "删除暂存课表")
+                                        }
+                                    },
+                                    onClick = { onSelect(term.key); onExpandedChange(false) }
                                 )
-                            } else {
-                                terms.forEach { term ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(term.title, style = MaterialTheme.typography.bodyLarge)
-                                                Text(
-                                                    term.subtitle,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        },
-                                        trailingIcon = {
-                                            // 只有垃圾桶图标触发删除；点击行其余位置只切换查看焦点。
-                                            IconButton(onClick = { onRemove(term.key) }) {
-                                                Icon(Icons.Default.DeleteOutline, contentDescription = "删除暂存课表")
-                                            }
-                                        },
-                                        onClick = { onSelect(term.key); onExpandedChange(false) }
-                                    )
-                                }
                             }
                         }
                     }
@@ -734,7 +630,7 @@ private fun TermDropdownPicker(
             }
         }
         Text(
-            if (selected.isEmpty()) "查询并获取实际课程后，课表会出现在这里" else "点击展开可切换查看或移除已暂存的课表",
+            "展开可切换或移除暂存课表",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -786,205 +682,6 @@ private fun SelectedTermEditor(
 }
 
 @Composable
-private fun CourseSelectionSection(
-    term: ImportTermOption,
-    enabled: Boolean,
-    onRetry: () -> Unit,
-    onToggleAll: () -> Unit,
-    onToggleCourse: (String) -> Unit
-) {
-    var expanded by remember(term.key) { mutableStateOf(false) }
-    // 教务返回同一门课的多个时段时会有多条选项；按主课程键统计“门”数，
-    // 避免把“时段条数（List 数量）”误当成课程数量。
-    val totalMasters = term.courses.distinctBy { it.masterKey }.size
-    val selectedMasters = term.courses.filter { it.selected }.distinctBy { it.masterKey }
-    // 星期无法解析的课程（day 不在 1..7）默认不勾选，这里按“门”提示数量。
-    val unresolvedMasters = term.courses
-        .filter { it.day !in 1..7 }
-        .distinctBy { it.masterKey }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)),
-        border = CardDefaults.outlinedCardBorder()
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("实际课程列表", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        when {
-                            term.previewError != null -> "获取失败"
-                            !term.previewed -> "正在获取教务系统数据…"
-                            else -> "已选 ${selectedMasters.size} / $totalMasters 门"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (term.previewed && term.courses.isNotEmpty()) {
-                    TextButton(onClick = onToggleAll, enabled = enabled) {
-                        Text(if (term.courses.all { it.selected }) "取消全选" else "全选")
-                    }
-                } else if (term.previewError != null) {
-                    TextButton(onClick = onRetry, enabled = enabled) { Text("重试") }
-                }
-            }
-            if (term.previewed && unresolvedMasters.isNotEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Text(
-                        "存在 ${unresolvedMasters.size} 门无法解析的课程（已默认不勾选，可手动勾选）",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
-            }
-            when {
-                !term.previewed && term.previewError == null -> {
-                    Text("正在根据教务系统实际返回结果生成选项，请稍候…", style = MaterialTheme.typography.bodySmall)
-                }
-                term.previewError != null -> {
-                    Text(
-                        term.previewError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                term.courses.isEmpty() -> {
-                    Text("这个学期没有获取到课程。", style = MaterialTheme.typography.bodySmall)
-                }
-                else -> {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = enabled) { expanded = true },
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = MaterialTheme.shapes.medium,
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                when (val count = selectedMasters.size) {
-                                    0 -> "请选择课程"
-                                    1 -> selectedMasters.first().name
-                                    else -> "已选择 $count 门课程"
-                                },
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = if (selectedMasters.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Icon(
-                                if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                contentDescription = if (expanded) "收起课程列表" else "展开课程列表"
-                            )
-                        }
-                    }
-                    if (expanded) {
-                        CourseSelectionDialog(
-                            courses = term.courses,
-                            onDismiss = { expanded = false },
-                            onToggleCourse = onToggleCourse
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CourseSelectionDialog(
-    courses: List<ImportCourseOption>,
-    onDismiss: () -> Unit,
-    onToggleCourse: (String) -> Unit
-) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .heightIn(min = 220.dp, max = 620.dp),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
-        ) {
-            Column(modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)) {
-                Text(
-                    "选择课程",
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    "勾选需要导入的课程",
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 80.dp, max = 420.dp),
-                    contentPadding = PaddingValues(vertical = 8.dp)
-                ) {
-                    items(courses, key = { it.remoteKey }) { course ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onToggleCourse(course.remoteKey) }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = course.selected,
-                                onCheckedChange = { onToggleCourse(course.remoteKey) }
-                            )
-                            Column(modifier = Modifier.padding(start = 8.dp)) {
-                                Text(course.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    course.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.End).padding(end = 12.dp)
-                ) { Text("完成") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ImportTermCard(
-    term: ImportTermOption,
-    enabled: Boolean,
-    onToggle: () -> Unit,
-    onLabelChange: (String) -> Unit,
-    onStartDateChange: (String) -> Unit,
-    onRemove: (() -> Unit)?
-) {
-    // 保留旧组件签名，便于后续测试或预览引用；主界面已改用下拉选择器。
-    SelectedTermEditor(term, enabled, onLabelChange, onStartDateChange, onDelete = onRemove ?: {})
-}
-
-@Composable
 private fun CustomTermDialog(
     onDismiss: () -> Unit,
     onConfirm: (xnm: String, xqm: String, label: String, startDate: String) -> Unit
@@ -997,7 +694,7 @@ private fun CustomTermDialog(
         onDismissRequest = onDismiss,
         title = { Text("添加自定义学期") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("填写学校教务系统对应的学年起始年和学期码。")
                 OutlinedTextField(xnm, { xnm = it.filter(Char::isDigit) }, label = { Text("学年起始年（xnm）") }, singleLine = true)
                 OutlinedTextField(xqm, { xqm = it.filter(Char::isDigit) }, label = { Text("学期码（xqm）") }, singleLine = true)
@@ -1015,43 +712,46 @@ private object LocalDateHolder {
     fun defaultMonday(): String = LocalDate.now().with(TemporalAdjusters.nextOrSame(java.time.DayOfWeek.MONDAY)).toString()
 }
 
-/** 可展开的导入区域：标题 + 展开/收起箭头；用于「教务系统导入」「JSON 导入」「新建空课表」。 */
 @Composable
-private fun ImportSection(
-    title: String,
-    expanded: Boolean,
-    onExpandedChange: (Boolean) -> Unit,
-    content: @Composable () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = CardDefaults.outlinedCardBorder()
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onExpandedChange(!expanded) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起$title" else "展开$title"
-                )
+private fun SchoolImportHeader(state: TermImportUiState, onSwitch: () -> Unit, onLogin: () -> Unit, onRetry: () -> Unit) {
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("教务系统导入", style = MaterialTheme.typography.labelLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(state.selectedSchool.displayName, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = onSwitch, enabled = !state.busy && state.previewingTermKey == null) { Text("切换学校") }
             }
-            if (expanded) {
-                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    content()
+            when (state.sessionStatus) {
+                SessionUiStatus.AVAILABLE -> Unit
+                SessionUiStatus.NETWORK_ERROR, SessionUiStatus.SERVER_ERROR -> {
+                    Text("暂时连不上教务系统，请稍后重试。", style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = onRetry, enabled = !state.loadingAcademicYears, modifier = Modifier.fillMaxWidth()) { Text("重新连接") }
+                    if (!state.isLoggedIn) TextButton(onClick = onLogin) { Text("前往学校登录") }
+                }
+                else -> {
+                    if (state.sessionStatus == SessionUiStatus.CHECKING && state.isLoggedIn) {
+                        Text("正在检查登录状态…", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        Text("登录后可选择学期，导入教务课表。", style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = onLogin, modifier = Modifier.fillMaxWidth()) { Text("前往学校登录") }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MethodRow(icon: ImageVector, title: String, summary: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
     }
 }

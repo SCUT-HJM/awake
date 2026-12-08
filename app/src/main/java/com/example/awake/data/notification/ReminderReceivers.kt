@@ -40,7 +40,7 @@ class CourseReminderReceiver : BroadcastReceiver() {
                 val timetable = app.container.localRepository.getTimetableOrNull(timetableId) ?: return@launch
                 val notification = NotificationCompat.Builder(context, NotificationChannels.REMINDER_CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_popup_reminder)
-                    .setContentTitle("${slot.name} · 课前提醒")
+                    .setContentTitle(if (slot.examDate != null) "${slot.name} · 考前提醒" else "${slot.name} · 课前提醒")
                     .setContentText(buildContent(slot.teacher, slot.room, minutesBefore))
                     .setStyle(NotificationCompat.BigTextStyle().bigText(buildContent(slot.teacher, slot.room, minutesBefore)))
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)

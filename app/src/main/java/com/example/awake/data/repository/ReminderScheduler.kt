@@ -60,11 +60,17 @@ object ReminderPlanner {
         clock: Clock = Clock.systemDefaultZone()
     ): List<Reminder> {
         val startDate = com.example.awake.data.widget.parseTimetableDate(timetable.startDate)
-            ?: return emptyList()
         val periods = periodConfigs.associateBy { it.period }
         val maxWeek = timetable.totalWeeks.coerceIn(1, 60)
 
         return slots.flatMap { slot ->
+            if (slot.examDate != null) {
+                val date = com.example.awake.data.widget.parseTimetableDate(slot.examDate)
+                    ?: return@flatMap emptyList()
+                val time = slot.exactStartTime?.parseLocalTime() ?: return@flatMap emptyList()
+                return@flatMap listOfNotNull(ReminderTimeCalculator.calculate(slot, date, time, minutesBefore, clock))
+            }
+            if (startDate == null) return@flatMap emptyList()
             val periodStart = periods[slot.startPeriod]?.startTime?.parseLocalTime()
                 ?: return@flatMap emptyList()
             val weeks = com.example.awake.domain.parser.WeekExpressionParser
