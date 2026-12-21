@@ -21,7 +21,7 @@ internal object WidgetPalette {
     /** 单个课程格配色：填充底色 + 描边色。 */
     data class CellPalette(val background: Int, val accent: Int)
 
-    private const val ACCENT_BORDER_ALPHA = 0.62f
+    private const val ACCENT_BORDER_ALPHA = 0.75f
 
     /** 非本周课程的淡化透明度，与 App 内课程卡 alpha 0.42 一致。 */
     const val DIM_ALPHA = 0.42f
@@ -71,12 +71,9 @@ internal object WidgetPalette {
         }
     }
 
-    /**
-     * App 内描边是 accent @ 62% 透明度叠在卡片底色上；RemoteViews 染色是不透明滤镜，
-     * 这里把透明度预先混入组件底色，得到视觉等价的不透明描边色。
-     */
-    fun borderColor(accent: Int, widgetBackground: Int): Int =
-        blend(accent, ACCENT_BORDER_ALPHA, widgetBackground)
+    /** App 内课程描边以 75% 透明度叠在卡片底色上。 */
+    fun borderColor(accent: Int, cardBackground: Int): Int =
+        blend(accent, ACCENT_BORDER_ALPHA, cardBackground)
 
     /** 主题主色：A12+ 动态取色（与 App 内 dynamic scheme 的 primary 同一 tone），低版本回退静态主题色。 */
     fun primary(context: Context, dark: Boolean): Int {
@@ -86,6 +83,15 @@ internal object WidgetPalette {
             runCatching { return context.getColor(id) }
         }
         return if (dark) 0xFFD0BCFF.toInt() else 0xFF6650A4.toInt()
+    }
+
+    /** 考试虚线使用和主界面相同的主题第三色。 */
+    fun tertiary(context: Context, dark: Boolean): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val id = if (dark) android.R.color.system_accent3_200 else android.R.color.system_accent3_600
+            runCatching { return context.getColor(id) }
+        }
+        return if (dark) 0xFFEFB8C8.toInt() else 0xFF7D5260.toInt()
     }
 
     /** onSurface 文字色：动态方案 neutral1 tone10/tone90，低版本回退 M3 默认。 */

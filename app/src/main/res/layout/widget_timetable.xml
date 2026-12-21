@@ -193,7 +193,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 主体：每节一行的可滚动列表 -->
+        <!-- 主体：按时间分段的可滚动课表网格 -->
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"

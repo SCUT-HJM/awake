@@ -27,7 +27,7 @@ import kotlinx.coroutines.sync.withLock
  *
  * - 头部固定：【课表】【‹】【›】按钮 + 课表名/周次 + 7 天表头（星期字 + 日期号，
  *   查看本周时今天列用主题主色加深并显示圆点徽标，与 App 内一致）；
- * - 主体为 ListView 集合组件（RemoteViewsService 提供每节一行），
+ * - 主体为 ListView 集合组件（RemoteViewsService 按时间分段提供课表网格），
  *   上下滑动浏览全部节次是系统级原生支持；
  * - 【‹】【›】切换周次（增量刷新头部 + 集合视图重载，并延时重断言，
  *   防御个别桌面用旧快照重绘导致的周次回跳）；【课表】重新选择绑定课表；
@@ -218,7 +218,7 @@ class AwakeWidgetProvider : AppWidgetProvider() {
                     views.setViewVisibility(headerDotIds[index], View.VISIBLE)
                     views.setInt(headerDotIds[index], "setColorFilter", primary)
                 } else {
-                    views.setViewVisibility(headerDotIds[index], View.GONE)
+                    views.setViewVisibility(headerDotIds[index], View.INVISIBLE)
                 }
             }
 

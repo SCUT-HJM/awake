@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.sp
 import com.example.awake.data.local.CourseSlotEntity
 import com.example.awake.data.local.PeriodConfigDefaults
 import com.example.awake.data.local.PeriodConfigEntity
-import com.example.awake.domain.parser.WeekExpressionParser
 import com.example.awake.ui.theme.LocalDarkTheme
 import java.time.LocalDate
 
@@ -140,13 +139,7 @@ fun WeeklyTimetableGrid(
             buildTimetableTimeAxis(periodByNumber, totalPeriodCount, rowHeight)
         }
         val examsByPage = remember(pages, axis, totalWeeks) {
-            pages.map { page ->
-                page.courses.mapNotNull { course ->
-                    val time = course.examTime() ?: return@mapNotNull null
-                    if (!isCourseInWeek(course, page.week, totalWeeks, page.currentSectionIds)) return@mapNotNull null
-                    GridCourse(course, axis.examRange(time))
-                }
-            }
+            pages.map { page -> axis.examBlocks(page.courses, page.week, totalWeeks, page.currentSectionIds) }
         }
         // 末节后仍可滚动查看考试，左侧节次列沿用固定高度。
         val bodyHeights = examsByPage.map { exams -> maxOf(axis.height, exams.maxOfOrNull { it.range.bottom } ?: 0.dp) }
@@ -254,39 +247,14 @@ private fun WeekGridPage(
 ) {
     BoxWithConstraints(modifier = modifier) {
         val dayColumnWidth = ((this@BoxWithConstraints.maxWidth - TimeColumnWidth) / dayNames.size).coerceAtLeast(1.dp)
-        // 相邻且同类型的放空节次合并成一个整体显示。
-        // 例如暨大本部第 5、6 节都是午休时，只渲染一个“午休”色块。
-        val emptyPeriodGroups = buildList {
-            var current: Triple<String, TimetableRange, Dp>? = null
-            axis.rows.forEach { row ->
-                val label = periodByNumber[row.period]?.takeIf { it.isEmpty }?.emptyLabel ?: run {
-                    current = null
-                    return@forEach
-                }
-                val previous = current
-                if (previous != null && previous.first == label) {
-                    set(
-                        lastIndex,
-                        Triple(
-                            label,
-                            TimetableRange(previous.second.top, row.range.bottom),
-                            previous.third
-                        )
-                    )
-                } else {
-                    add(Triple(label, row.range, row.range.height))
-                }
-                current = last()
-            }
-        }
-        emptyPeriodGroups.forEach { (label, range, visualHeight) ->
-            val visualOffset = range.top + (range.height - visualHeight) / 2f
+        val recesses = remember(axis, periodByNumber) { axis.recesses(periodByNumber) }
+        recesses.forEach { (label, range) ->
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = TimeColumnWidth)
-                    .offset(y = HeaderHeight + visualOffset)
-                    .height(visualHeight)
+                    .offset(y = HeaderHeight + range.top)
+                    .height(range.height)
                     .background(
                         if (LocalDarkTheme.current) {
                             EmptyPeriodBackgroundDark
@@ -408,12 +376,7 @@ private fun WeekGridPage(
                                     }
                             )
                         }
-                        val regular = selectVisibleVariants(dayCourses.filter { it.examDate == null }, page.week)
-                            .mapNotNull { course ->
-                                val start = axis.periods[course.startPeriod] ?: return@mapNotNull null
-                                val end = axis.periods[course.endPeriod] ?: return@mapNotNull null
-                                GridCourse(course, TimetableRange(start.top, end.bottom))
-                            }
+                        val regular = axis.regularBlocks(dayCourses, page.week)
                         val dayExams = exams.filter { it.course.dayOfWeek == day }
                         layoutDayCourses(regular + dayExams).forEach { (block, laneIndex, laneCount) ->
                             val course = block.course
@@ -444,103 +407,6 @@ private fun WeekGridPage(
         }
     }
 }
-
-/**
- * 同一天、同一节次如果只是不同周次的同一组时段，不同时显示多个版本。
- * 例如第 4～13 周和第 14 周的同一门课：第 1～13 周只显示前者，
- * 到第 14 周前者结课后，再显示第 14 周的时段。
- */
-private fun selectVisibleVariants(
-    courses: List<CourseSlotEntity>,
-    currentWeek: Int
-): List<CourseSlotEntity> = courses.filter { course ->
-    courses.none { other ->
-        other.sectionId != course.sectionId &&
-            periodsOverlap(other, course) &&
-            preferredVariant(other, course) &&
-            latestWeek(other.rawWeekText) >= currentWeek
-    }
-}
-
-private fun preferredVariant(other: CourseSlotEntity, course: CourseSlotEntity): Boolean {
-    val otherStart = earliestWeek(other.rawWeekText)
-    val courseStart = earliestWeek(course.rawWeekText)
-    return otherStart < courseStart ||
-        (otherStart == courseStart && latestWeek(other.rawWeekText) > latestWeek(course.rawWeekText))
-}
-
-private fun isCourseInWeek(
-    course: CourseSlotEntity,
-    week: Int,
-    totalWeeks: Int,
-    fallbackSectionIds: Set<Long>
-): Boolean {
-    // rawWeekText 是导入结果的唯一可解释来源。优先重新解析它，避免旧版本
-    // 或异步迁移留下的 course_weeks 关系把开课前课程误判成“本周”。
-    val parsedWeeks = WeekExpressionParser.parse(course.rawWeekText, totalWeeks.coerceAtLeast(1)).weeks
-    return if (parsedWeeks.isNotEmpty()) week in parsedWeeks else course.sectionId in fallbackSectionIds
-}
-
-private fun periodsOverlap(first: CourseSlotEntity, second: CourseSlotEntity): Boolean =
-    first.startPeriod <= second.endPeriod && second.startPeriod <= first.endPeriod
-
-private data class GridCourse(val course: CourseSlotEntity, val range: TimetableRange)
-
-private data class PositionedCourse(
-    val block: GridCourse,
-    val laneIndex: Int,
-    val laneCount: Int
-)
-
-/**
- * 把同一天中时间轴上重叠的卡片分到不同的列。一个时段刚结束时，下一时段可以复用该列。
- */
-private fun layoutDayCourses(courses: List<GridCourse>): List<PositionedCourse> {
-    if (courses.isEmpty()) return emptyList()
-
-    val ordered = courses.sortedWith(
-        compareBy<GridCourse>(
-            { it.range.top },
-            { earliestWeek(it.course.rawWeekText) },
-            { it.range.bottom },
-            { it.course.name }
-        )
-    )
-    val result = mutableListOf<PositionedCourse>()
-    var group = mutableListOf<GridCourse>()
-    var groupEnd = 0.dp
-
-    fun flushGroup() {
-        if (group.isEmpty()) return
-        val laneEnds = mutableListOf<Dp>()
-        val assignments = group.map { block ->
-            val existing = laneEnds.indexOfFirst { it <= block.range.top }
-            val lane = if (existing >= 0) existing else laneEnds.size
-            if (lane == laneEnds.size) laneEnds += block.range.bottom else laneEnds[lane] = block.range.bottom
-            block to lane
-        }
-        val laneCount = laneEnds.size.coerceAtLeast(1)
-        assignments.forEach { (course, lane) ->
-            result += PositionedCourse(course, lane, laneCount)
-        }
-        group = mutableListOf()
-        groupEnd = 0.dp
-    }
-
-    ordered.forEach { course ->
-        if (group.isNotEmpty() && course.range.top >= groupEnd) flushGroup()
-        group += course
-        groupEnd = maxOf(groupEnd, course.range.bottom)
-    }
-    flushGroup()
-    return result
-}
-
-private fun earliestWeek(raw: String): Int =
-    Regex("\\d+").find(raw)?.value?.toIntOrNull() ?: Int.MAX_VALUE
-
-private fun latestWeek(raw: String): Int =
-    Regex("\\d+").findAll(raw).mapNotNull { it.value.toIntOrNull() }.maxOrNull() ?: 0
 
 @Composable
 fun GridLegend(modifier: Modifier = Modifier) {

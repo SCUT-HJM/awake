@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_grid_card_position"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <!-- 垫片由时间区间定高，卡片内容在同一高度内排版。 -->
+    <FrameLayout
+        android:id="@+id/widget_grid_card_height"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content" />
+
+    <FrameLayout
+        android:id="@+id/widget_grid_card_face"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_alignTop="@id/widget_grid_card_height"
+        android:layout_alignBottom="@id/widget_grid_card_height"
+        android:importantForAccessibility="yes">
+
+        <ImageView
+            android:id="@+id/widget_grid_card_fill"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:importantForAccessibility="no"
+            android:scaleType="fitXY"
+            android:src="@drawable/widget_grid_card_fill" />
+
+        <ImageView
+            android:id="@+id/widget_grid_card_outline"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:importantForAccessibility="no"
+            android:scaleType="fitXY" />
+
+        <LinearLayout
+            android:id="@+id/widget_grid_card_content"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:importantForAccessibility="noHideDescendants"
+            android:orientation="vertical"
+            android:paddingStart="1dp"
+            android:paddingEnd="1dp">
+
+            <TextView
+                android:id="@+id/widget_grid_card_name"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:textSize="9sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_grid_card_start"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-condensed"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="8sp" />
+
+            <TextView
+                android:id="@+id/widget_grid_card_end"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-condensed"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="8sp" />
+
+            <TextView
+                android:id="@+id/widget_grid_card_room"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="8sp" />
+
+            <TextView
+                android:id="@+id/widget_grid_card_details"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:textSize="8sp" />
+        </LinearLayout>
+    </FrameLayout>
+</RelativeLayout>

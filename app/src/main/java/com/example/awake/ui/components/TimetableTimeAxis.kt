@@ -5,6 +5,7 @@ import androidx.compose.ui.unit.dp
 import com.example.awake.data.local.CourseSlotEntity
 import com.example.awake.data.local.PeriodConfigDefaults
 import com.example.awake.data.local.PeriodConfigEntity
+import com.example.awake.domain.parser.WeekExpressionParser
 import java.time.LocalTime
 
 internal data class ClockRange(val start: Int, val end: Int) {
@@ -27,6 +28,8 @@ internal data class TimetableRange(val top: Dp, val bottom: Dp) {
 }
 
 internal data class TimetableTimeRow(val period: Int, val time: ClockRange?, val range: TimetableRange)
+
+internal data class TimetableRecess(val label: String, val range: TimetableRange)
 
 internal class TimetableTimeAxis(
     val rows: List<TimetableTimeRow>,
@@ -97,3 +100,111 @@ internal fun buildTimetableTimeAxis(
     }
     return TimetableTimeAxis(rows, rowHeight)
 }
+
+internal fun TimetableTimeAxis.recesses(configs: Map<Int, PeriodConfigEntity>): List<TimetableRecess> {
+    val recesses = mutableListOf<TimetableRecess>()
+    var start = 0
+    while (start < rows.size) {
+        val first = rows[start]
+        val label = configs[first.period]?.takeIf { it.isEmpty }?.emptyLabel
+        if (label == null) {
+            start++
+            continue
+        }
+        var end = start + 1
+        while (end < rows.size && configs[rows[end].period]?.takeIf { it.isEmpty }?.emptyLabel == label) end++
+        val height = first.range.height
+        val top = (first.range.top + rows[end - 1].range.bottom - height) / 2f
+        recesses += TimetableRecess(label, TimetableRange(top, top + height))
+        start = end
+    }
+    return recesses
+}
+
+internal data class GridCourse(val course: CourseSlotEntity, val range: TimetableRange)
+
+internal fun TimetableTimeAxis.regularBlocks(courses: List<CourseSlotEntity>, week: Int): List<GridCourse> =
+    selectVisibleVariants(courses.filter { it.examDate == null }, week).mapNotNull { course ->
+        val start = periods[course.startPeriod] ?: return@mapNotNull null
+        val end = periods[course.endPeriod] ?: return@mapNotNull null
+        GridCourse(course, TimetableRange(start.top, end.bottom))
+    }
+
+internal fun TimetableTimeAxis.examBlocks(
+    courses: List<CourseSlotEntity>,
+    week: Int,
+    totalWeeks: Int,
+    currentSectionIds: Set<Long>
+): List<GridCourse> = courses.mapNotNull { course ->
+    val time = course.examTime() ?: return@mapNotNull null
+    if (!isCourseInWeek(course, week, totalWeeks, currentSectionIds)) return@mapNotNull null
+    GridCourse(course, examRange(time))
+}
+
+internal fun isCourseInWeek(
+    course: CourseSlotEntity,
+    week: Int,
+    totalWeeks: Int,
+    fallbackSectionIds: Set<Long>
+): Boolean {
+    val parsedWeeks = WeekExpressionParser.parse(course.rawWeekText, totalWeeks.coerceAtLeast(1)).weeks
+    return if (parsedWeeks.isNotEmpty()) week in parsedWeeks else course.sectionId in fallbackSectionIds
+}
+
+/** 同一时段的周次变体优先显示最早开始、且尚未结束的版本。 */
+private fun selectVisibleVariants(courses: List<CourseSlotEntity>, week: Int): List<CourseSlotEntity> =
+    courses.filter { course ->
+        courses.none { other ->
+            other.sectionId != course.sectionId &&
+                other.startPeriod <= course.endPeriod && course.startPeriod <= other.endPeriod &&
+                preferredVariant(other, course) && latestWeek(other.rawWeekText) >= week
+        }
+    }
+
+private fun preferredVariant(other: CourseSlotEntity, course: CourseSlotEntity): Boolean {
+    val otherStart = earliestWeek(other.rawWeekText)
+    val courseStart = earliestWeek(course.rawWeekText)
+    return otherStart < courseStart ||
+        (otherStart == courseStart && latestWeek(other.rawWeekText) > latestWeek(course.rawWeekText))
+}
+
+internal data class PositionedCourse(val block: GridCourse, val laneIndex: Int, val laneCount: Int, val groupTop: Dp)
+
+/** 同一天内重叠的卡片并排。时段相接时可以复用同一列。 */
+internal fun layoutDayCourses(courses: List<GridCourse>): List<PositionedCourse> {
+    val ordered = courses.sortedWith(
+        compareBy<GridCourse>({ it.range.top }, { earliestWeek(it.course.rawWeekText) }, { it.range.bottom }, { it.course.name })
+    )
+    val result = mutableListOf<PositionedCourse>()
+    val group = mutableListOf<GridCourse>()
+    var groupEnd = 0.dp
+
+    fun flushGroup() {
+        if (group.isEmpty()) return
+        val laneEnds = mutableListOf<Dp>()
+        val assignments = group.map { block ->
+            val existing = laneEnds.indexOfFirst { it <= block.range.top }
+            val lane = if (existing >= 0) existing else laneEnds.size
+            if (lane == laneEnds.size) laneEnds += block.range.bottom else laneEnds[lane] = block.range.bottom
+            block to lane
+        }
+        val groupTop = group.first().range.top
+        assignments.forEach { (block, lane) ->
+            result += PositionedCourse(block, lane, laneEnds.size, groupTop)
+        }
+        group.clear()
+        groupEnd = 0.dp
+    }
+
+    ordered.forEach { block ->
+        if (group.isNotEmpty() && block.range.top >= groupEnd) flushGroup()
+        group += block
+        groupEnd = maxOf(groupEnd, block.range.bottom)
+    }
+    flushGroup()
+    return result
+}
+
+private val weekNumberPattern = Regex("\\d+")
+private fun earliestWeek(raw: String): Int = weekNumberPattern.find(raw)?.value?.toIntOrNull() ?: Int.MAX_VALUE
+private fun latestWeek(raw: String): Int = weekNumberPattern.findAll(raw).mapNotNull { it.value.toIntOrNull() }.maxOrNull() ?: 0
