@@ -28,5 +28,6 @@ local.properties
 /*.xml
 
 # Codex temporary screenshots, dumps and local test databases
+/.codex-attachments/
 /.codex-tmp/
 .tmp
