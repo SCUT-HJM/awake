@@ -2,6 +2,7 @@ package com.example.awake
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
 import android.webkit.WebView
 import androidx.room.Room
 import com.example.awake.data.local.AppDatabase
@@ -45,9 +46,11 @@ class AwakeApplication : Application() {
     lateinit var container: AppContainer
         private set
     private lateinit var widgetRefreshController: AwakeWidgetRefreshController
+    private var nightMode = Configuration.UI_MODE_NIGHT_UNDEFINED
 
     override fun onCreate() {
         super.onCreate()
+        nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
         }
@@ -58,6 +61,16 @@ class AwakeApplication : Application() {
         container.applicationScope.launch {
             container.legacyImporter.expandMissingWeeks()
             container.reminderCoordinator.rescheduleSelected()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val newNightMode = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (newNightMode == nightMode) return
+        nightMode = newNightMode
+        if (container.themeModeFlow.value == ThemeMode.SYSTEM) {
+            AwakeWidgetUpdater.requestUpdate(this, resetToCurrentWeek = false)
         }
     }
 
@@ -112,7 +125,7 @@ class AppContainer(context: android.content.Context) {
         themeModeStore.write(mode)
         themeModeFlow.value = mode
         // 主题深浅切换后立即刷新小组件（否则组件要等下一次数据刷新才会换配色）。
-        AwakeWidgetUpdater.requestUpdate(appContext)
+        AwakeWidgetUpdater.requestUpdate(appContext, resetToCurrentWeek = false)
     }
     val reminderCoordinator = ReminderCoordinator(localRepository, reminderScheduler, reminderSettingsStore, timetableSelectionStore)
     val jsonTimetableStore = com.example.awake.data.repository.JsonTimetableStore(context)

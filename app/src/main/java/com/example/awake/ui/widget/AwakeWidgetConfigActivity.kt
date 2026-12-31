@@ -22,6 +22,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,11 +51,12 @@ class AwakeWidgetConfigActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val widgetId = intent?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1) ?: -1
-        val local = (application as AwakeApplication).container.localRepository
+        val container = (application as AwakeApplication).container
         setContent {
-            AwakeTheme {
+            val themeMode by container.themeModeFlow.collectAsState()
+            AwakeTheme(themeMode = themeMode) {
                 WidgetConfigScreen(
-                    local = local,
+                    local = container.localRepository,
                     onPicked = { timetableId ->
                         if (widgetId >= 0) {
                             AwakeWidgetPrefs(this).setTimetableId(widgetId, timetableId)

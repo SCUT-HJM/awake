@@ -32,7 +32,7 @@ import kotlinx.coroutines.sync.withLock
  * - 【‹】【›】切换周次（增量刷新头部 + 集合视图重载，并延时重断言，
  *   防御个别桌面用旧快照重绘导致的周次回跳）；【课表】重新选择绑定课表；
  * - 7 列等宽自适应，组件宽高均可调整；
- * - 配色与深浅模式全部经 [WidgetPalette] 与 App 内同源（含 A12+ 动态取色）。
+ * - 配色与深浅模式经 [WidgetPalette] 与 App 内保持一致。
  */
 class AwakeWidgetProvider : AppWidgetProvider() {
 
@@ -126,10 +126,7 @@ class AwakeWidgetProvider : AppWidgetProvider() {
         val prefs = AwakeWidgetPrefs(context)
         val timetable = resolveTimetable(local, app.container.timetableSelectionStore, prefs, widgetId)
 
-        // 深浅判断与 App 内 ThemeModeStore 同源；主色/onSurface 在 A12+ 用动态取色。
-        val dark = WidgetPalette.isDark(context)
-        val onSurface = WidgetPalette.onSurface(context, dark)
-        val primary = WidgetPalette.primary(context, dark)
+        val palette = WidgetPalette.from(context)
 
         // 头部视图构建（周切换与系统更新共用同一份内容；setRemoteAdapter 始终携带，
         // 意图稳定不变——桌面按 intent 判等去重，不会引起列表重绑闪烁）。
@@ -148,18 +145,18 @@ class AwakeWidgetProvider : AppWidgetProvider() {
         // 显式按深浅模式设置背景与文字颜色：XML 资源只在桌面 inflate 视图时解析一次，
         // App 内切换主题后不会跟随，必须由代码在每次更新时重新着色。
         fun applyChrome(views: RemoteViews) {
-            val chipBg = if (dark) R.drawable.widget_chip_bg_night else R.drawable.widget_chip_bg_light
+            val chipBg = if (palette.dark) R.drawable.widget_chip_bg_night else R.drawable.widget_chip_bg_light
             views.setInt(
                 R.id.widget_card,
                 "setBackgroundResource",
-                if (dark) R.drawable.widget_bg_night else R.drawable.widget_bg_light
+                if (palette.dark) R.drawable.widget_bg_night else R.drawable.widget_bg_light
             )
-            views.setTextColor(R.id.widget_title, WidgetPalette.textPrimary(dark))
-            views.setTextColor(R.id.widget_subtitle, WidgetPalette.textSecondary(dark))
-            views.setTextColor(R.id.widget_rl_head, WidgetPalette.textSecondary(dark))
-            views.setTextColor(R.id.widget_empty, WidgetPalette.textSecondary(dark))
+            views.setTextColor(R.id.widget_title, palette.textPrimary)
+            views.setTextColor(R.id.widget_subtitle, palette.textSecondary)
+            views.setTextColor(R.id.widget_rl_head, palette.textSecondary)
+            views.setTextColor(R.id.widget_empty, palette.textSecondary)
             listOf(R.id.widget_btn_timetable, R.id.widget_btn_prev, R.id.widget_btn_next).forEach { id ->
-                views.setTextColor(id, WidgetPalette.chipText(dark))
+                views.setTextColor(id, palette.textPrimary)
                 views.setInt(id, "setBackgroundResource", chipBg)
             }
         }
@@ -203,7 +200,7 @@ class AwakeWidgetProvider : AppWidgetProvider() {
                 val day = index + 1
                 val isToday = day == todayDay
                 views.setTextViewText(id, DAY_CHARS[index])
-                views.setTextColor(id, if (isToday) primary else onSurface)
+                views.setTextColor(id, if (isToday) palette.primary else palette.textPrimary)
                 if (weekStart != null) {
                     val date = weekStart.plusWeeks((week - 1).toLong()).plusDays((day - 1).toLong())
                     views.setTextViewText(headerNumIds[index], date.dayOfMonth.toString())
@@ -212,11 +209,11 @@ class AwakeWidgetProvider : AppWidgetProvider() {
                 }
                 views.setTextColor(
                     headerNumIds[index],
-                    if (isToday) primary else WidgetPalette.textSecondary(dark)
+                    if (isToday) palette.primary else palette.textSecondary
                 )
                 if (isToday) {
                     views.setViewVisibility(headerDotIds[index], View.VISIBLE)
-                    views.setInt(headerDotIds[index], "setColorFilter", primary)
+                    views.setInt(headerDotIds[index], "setColorFilter", palette.primary)
                 } else {
                     views.setViewVisibility(headerDotIds[index], View.INVISIBLE)
                 }

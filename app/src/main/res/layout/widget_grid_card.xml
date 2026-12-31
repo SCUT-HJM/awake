@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/widget_grid_card_position"
     android:layout_width="match_parent"
     android:layout_height="wrap_content">
@@ -22,9 +23,10 @@
             android:id="@+id/widget_grid_card_fill"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:clipToOutline="true"
             android:importantForAccessibility="no"
             android:scaleType="fitXY"
-            android:src="@drawable/widget_grid_card_fill" />
+            tools:targetApi="31" />
 
         <ImageView
             android:id="@+id/widget_grid_card_outline"

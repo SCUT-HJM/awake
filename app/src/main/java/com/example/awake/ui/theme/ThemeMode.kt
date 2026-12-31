@@ -4,5 +4,11 @@ package com.example.awake.ui.theme
 enum class ThemeMode(val key: String, val title: String) {
     SYSTEM("system", "跟随系统"),
     LIGHT("light", "浅色"),
-    DARK("dark", "深色")
+    DARK("dark", "深色");
+
+    fun isDark(systemDark: Boolean): Boolean = when (this) {
+        SYSTEM -> systemDark
+        LIGHT -> false
+        DARK -> true
+    }
 }

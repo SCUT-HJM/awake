@@ -72,6 +72,7 @@ import com.example.awake.data.local.TimetableEntity
 import com.example.awake.data.repository.TimetableDisplaySettingsStore
 import com.example.awake.ui.components.WeeklyTimetableGrid
 import com.example.awake.ui.theme.LocalDarkTheme
+import com.example.awake.ui.theme.timetableBackground
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.util.Calendar
@@ -151,11 +152,7 @@ fun TimetableScreen(
         }
     }
 
-    Scaffold(containerColor = if (LocalDarkTheme.current) {
-        MaterialTheme.colorScheme.background
-    } else {
-        Color(0xFFE9ECF8)
-    }) { padding ->
+    Scaffold(containerColor = timetableBackground(LocalDarkTheme.current)) { padding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()

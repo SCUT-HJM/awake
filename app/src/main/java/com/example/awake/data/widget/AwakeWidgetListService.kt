@@ -3,6 +3,7 @@ package com.example.awake.data.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
@@ -44,7 +45,7 @@ class AwakeWidgetListService : RemoteViewsService() {
             val showCourseName: Boolean,
             val showTeacher: Boolean,
             val showRoom: Boolean,
-            val dark: Boolean,
+            val palette: WidgetPalette,
             val segments: List<WidgetGridSegment>
         ) {
             fun openIntent() = Intent()
@@ -93,7 +94,7 @@ class AwakeWidgetListService : RemoteViewsService() {
                 showCourseName = settings.showCourseName.value,
                 showTeacher = settings.showTeacher.value,
                 showRoom = settings.showRoom.value,
-                dark = WidgetPalette.isDark(context),
+                palette = WidgetPalette.from(context),
                 segments = buildWidgetWeekSegments(periods, courses, number, totalWeeks, currentIds)
             )
         }
@@ -115,8 +116,8 @@ class AwakeWidgetListService : RemoteViewsService() {
                 label.setViewPadding(R.id.widget_grid_period, 0, offsetPx(row.range.top, band), 0, 0)
                 label.setTextViewText(R.id.widget_grid_period_number, row.period.toString())
                 label.setTextViewText(R.id.widget_grid_period_time, config?.let { "${it.startTime}\n${it.endTime}" })
-                label.setTextColor(R.id.widget_grid_period_number, WidgetPalette.textPrimary(week.dark))
-                label.setTextColor(R.id.widget_grid_period_time, WidgetPalette.textSecondary(week.dark))
+                label.setTextColor(R.id.widget_grid_period_number, week.palette.textPrimary)
+                label.setTextColor(R.id.widget_grid_period_time, week.palette.textSecondary)
                 views.addView(R.id.widget_grid_labels, label)
             }
 
@@ -125,9 +126,9 @@ class AwakeWidgetListService : RemoteViewsService() {
                 val stripe = remoteViews(R.layout.widget_grid_recess)
                 stripe.setViewPadding(R.id.widget_grid_recess, 0, offsetPx(recess.range.top, band), 0, 0)
                 stripe.setTextViewText(R.id.widget_grid_recess_label, recess.label)
-                stripe.setTextColor(R.id.widget_grid_recess_label, WidgetPalette.textSecondary(week.dark))
+                stripe.setTextColor(R.id.widget_grid_recess_label, week.palette.textSecondary)
                 stripe.setInt(
-                    R.id.widget_grid_recess_label, "setBackgroundColor", WidgetPalette.emptyPeriodBackground(week.dark)
+                    R.id.widget_grid_recess_label, "setBackgroundColor", week.palette.emptyPeriodBackground
                 )
                 views.addView(R.id.widget_grid_recesses, stripe)
             }
@@ -161,31 +162,18 @@ class AwakeWidgetListService : RemoteViewsService() {
             val face = TimetableRange(range.top + verticalInset, range.top + height - verticalInset)
             val horizontalInset = pixels(if (placement.laneCount == 1) 3.dp else 1.dp)
             val isCurrent = isCourseInWeek(course, week.number, week.totalWeeks, week.currentSectionIds)
-            val palette = WidgetPalette.paletteForAccent(course.color, week.dark)
-            val surface = WidgetPalette.surface(context, week.dark)
-            fun visibleColor(color: Int) = if (isCurrent) color else WidgetPalette.fadeOnto(color, surface)
-
-            val border = if (exam) {
-                WidgetPalette.tertiary(context, week.dark)
-            } else {
-                WidgetPalette.borderColor(palette.accent, palette.background)
-            }
-            val outline = if (exam) R.drawable.widget_grid_exam_outline else R.drawable.widget_grid_course_outline
+            val colors = week.palette.card(course.color, exam, isCurrent)
             val name = when {
                 !week.showCourseName -> null
                 exam -> course.name.removeSuffix("（考试）").takeIf(String::isNotBlank)
                 else -> course.name.ifBlank { "未命名" }
             }
-            val textColor = visibleColor(WidgetPalette.onSurface(context, week.dark))
-            return remoteViews(R.layout.widget_grid_card).apply {
+            return widgetCardViews(context, colors, exam).apply {
                 setViewPadding(
                     R.id.widget_grid_card_position, horizontalInset, offsetPx(face.top, band), horizontalInset, 0
                 )
                 setViewPadding(R.id.widget_grid_card_height, 0, 0, 0, heightPx(face))
-                setInt(R.id.widget_grid_card_fill, "setColorFilter", visibleColor(palette.background))
-                setImageViewResource(R.id.widget_grid_card_outline, outline)
-                setInt(R.id.widget_grid_card_outline, "setColorFilter", visibleColor(border))
-                bindCardText(week, course, name, heightPx(face), placement.laneCount > 1, textColor)
+                bindCardText(week, course, name, heightPx(face), placement.laneCount > 1, colors.text)
                 setContentDescription(R.id.widget_grid_card_face, buildString {
                     if (name != null) append("${name}，")
                     if (exam) append("考试，${course.examDate}，${course.exactStartTime}–${course.exactEndTime}")
@@ -275,3 +263,21 @@ class AwakeWidgetListService : RemoteViewsService() {
         )
     }
 }
+
+internal fun widgetCardViews(context: Context, colors: WidgetPalette.CardColors, exam: Boolean): RemoteViews =
+    RemoteViews(context.packageName, R.layout.widget_grid_card).apply {
+        val outline = if (exam) R.drawable.widget_grid_exam_outline else R.drawable.widget_grid_course_outline
+        val fill = R.id.widget_grid_card_fill
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // 清掉桌面可能复用的旧底图，直接给每个 View 设置底色，避免共享图片滤镜。
+            setImageViewResource(fill, 0)
+            setInt(fill, "setBackgroundColor", colors.fill)
+            setViewOutlinePreferredRadius(fill, 8f, TypedValue.COMPLEX_UNIT_DIP)
+        } else {
+            // 旧版 RemoteViews 不支持设置圆角轮廓，逐卡加载独立的圆角底图再染色。
+            setImageViewResource(fill, R.drawable.widget_grid_card_fill)
+            setInt(fill, "setColorFilter", colors.fill)
+        }
+        setImageViewResource(R.id.widget_grid_card_outline, outline)
+        setInt(R.id.widget_grid_card_outline, "setColorFilter", colors.border)
+    }
