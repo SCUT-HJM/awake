@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         (application as AwakeApplication).container.updateManager.onAppForeground()
-        AwakeWidgetUpdater.requestUpdate(this)
+        AwakeWidgetUpdater.requestUpdate(this, resetToCurrentWeek = false)
     }
 
     override fun onPause() {

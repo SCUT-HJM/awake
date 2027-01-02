@@ -3,7 +3,12 @@ package com.example.awake.data.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.os.Build
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ScaleXSpan
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
@@ -18,6 +23,8 @@ import com.example.awake.data.local.PeriodConfigEntity
 import com.example.awake.data.repository.TimetableDisplaySettingsStore
 import com.example.awake.ui.components.PositionedCourse
 import com.example.awake.ui.components.TimetableRange
+import com.example.awake.ui.components.cardLineBudget
+import com.example.awake.ui.components.gridCardText
 import com.example.awake.ui.components.isCourseInWeek
 import com.example.awake.ui.components.weekParityLabel
 import kotlin.math.roundToInt
@@ -46,6 +53,7 @@ class AwakeWidgetListService : RemoteViewsService() {
             val showTeacher: Boolean,
             val showRoom: Boolean,
             val palette: WidgetPalette,
+            val dayWidthPx: Float,
             val segments: List<WidgetGridSegment>
         ) {
             fun openIntent() = Intent()
@@ -74,7 +82,8 @@ class AwakeWidgetListService : RemoteViewsService() {
                 ?: local.getFirstTimetable()
                 ?: return null
             val totalWeeks = timetable.totalWeeks.coerceIn(1, 30)
-            val number = prefs.week(widgetId).takeIf { it in 1..totalWeeks } ?: currentWeekOf(timetable) ?: 1
+            val number = prefs.week(widgetId).takeIf { it in 1..totalWeeks }
+                ?: currentWeekOf(timetable)?.coerceAtMost(totalWeeks) ?: 1
             val settings = TimetableDisplaySettingsStore(context)
             val periods = local.getPeriodConfigsFor(timetable)
                 .ifEmpty(PeriodConfigDefaults::entities).associateBy { it.period }
@@ -85,6 +94,8 @@ class AwakeWidgetListService : RemoteViewsService() {
                 current
             }
             val currentIds = current.mapTo(mutableSetOf()) { it.sectionId }
+            val dimensions = widgetDimensions(context, widgetId)
+            val rowHeight = dimensions.rowHeight(context.resources.configuration.fontScale)
             return Week(
                 timetableId = timetable.id,
                 number = number,
@@ -95,7 +106,9 @@ class AwakeWidgetListService : RemoteViewsService() {
                 showTeacher = settings.showTeacher.value,
                 showRoom = settings.showRoom.value,
                 palette = WidgetPalette.from(context),
-                segments = buildWidgetWeekSegments(periods, courses, number, totalWeeks, currentIds)
+                // 两侧各 10dp 内边距，节次栏 32dp，与 widget_timetable.xml 一致。
+                dayWidthPx = pixels((dimensions.width - 52).coerceAtLeast(7).dp) / 7f,
+                segments = buildWidgetWeekSegments(periods, courses, number, totalWeeks, currentIds, rowHeight)
             )
         }
 
@@ -173,7 +186,8 @@ class AwakeWidgetListService : RemoteViewsService() {
                     R.id.widget_grid_card_position, horizontalInset, offsetPx(face.top, band), horizontalInset, 0
                 )
                 setViewPadding(R.id.widget_grid_card_height, 0, 0, 0, heightPx(face))
-                bindCardText(week, course, name, heightPx(face), placement.laneCount > 1, colors.text)
+                val available = week.dayWidthPx / placement.laneCount - 2 * (horizontalInset + pixels(1.dp))
+                bindCardText(week, course, name, heightPx(face), available, isCurrent, colors.text)
                 setContentDescription(R.id.widget_grid_card_face, buildString {
                     if (name != null) append("${name}，")
                     if (exam) append("考试，${course.examDate}，${course.exactStartTime}–${course.exactEndTime}")
@@ -191,54 +205,59 @@ class AwakeWidgetListService : RemoteViewsService() {
             course: CourseSlotEntity,
             name: String?,
             heightPx: Int,
-            compact: Boolean,
+            widthPx: Float,
+            current: Boolean,
             color: Int
         ) {
-            val lineHeight = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11f, context.resources.displayMetrics)
-            val lines = (heightPx / lineHeight).toInt()
-            if (lines < 1) {
-                setViewVisibility(R.id.widget_grid_card_content, View.GONE)
-                return
+            val metrics = context.resources.displayMetrics
+            fun sp(value: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, metrics)
+            val compact = widthPx < sp(26f)
+            val titleSize = if (compact) 8.5f else 10f
+            val detailSize = if (compact) 8f else 9f
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD; textSize = sp(titleSize) }
+            val detail = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = sp(detailSize) }
+            val digits = Paint(detail).apply {
+                typeface = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+                textScaleX = 0.9f
             }
-            val exam = course.examDate != null
-            val title = name ?: if (exam) "考试" else null
-            val nameLines = if (title == null) 0 else 1
-            val showClock = exam && lines >= nameLines + 3
-            val clockLines = if (showClock) 2 else 0
-            val room = course.room.takeIf { week.showRoom && it.isNotBlank() && lines > nameLines + clockLines }
-            val roomLines = if (room == null) 0 else 1
-            val detailLines = lines - nameLines - clockLines - roomLines
-            val parity = if (!exam && detailLines > 0) {
-                weekParityLabel(course.rawWeekText, week.number, week.totalWeeks)
-            } else {
-                null
-            }
-            val parityLines = if (parity == null) 0 else 1
-            val teacher = course.teacher.takeIf {
-                week.showTeacher && it.isNotBlank() && detailLines > parityLines
-            }
-            val details = listOfNotNull(teacher, parity)
-
-            bindText(R.id.widget_grid_card_name, title, color)
-            bindText(R.id.widget_grid_card_start, course.exactStartTime.takeIf { showClock }, color)
-            bindText(R.id.widget_grid_card_end, course.exactEndTime.takeIf { showClock }, color)
-            bindText(R.id.widget_grid_card_room, room, color)
-            bindText(R.id.widget_grid_card_details, details.takeIf { it.isNotEmpty() }?.joinToString("\n"), color)
-            val titleLimit = if (compact || lines >= 6) 4 else 2
-            setInt(
-                R.id.widget_grid_card_name, "setMaxLines",
-                (lines - clockLines - roomLines - details.size).coerceIn(1, titleLimit)
+            // RemoteViews 可传递 ScaleXSpan。测量与最终渲染共用缩放值，数字不换行、不截断。
+            val digitScale = ((widthPx - 2) / digits.measureText("00:00")).coerceIn(0.58f, 1f)
+            digits.textScaleX *= digitScale
+            val clocksFit = course.examDate != null &&
+                listOf(course.exactStartTime, course.exactEndTime).all { !it.isNullOrBlank() && digits.measureText(it) <= widthPx - 1 }
+            val lines = cardLineBudget(
+                heightPx - pixels(5.dp), maxOf(paint.fontSpacing, sp(titleSize) * 1.45f).roundToInt(),
+                digits.fontSpacing.roundToInt(), clocksFit
             )
-            setInt(R.id.widget_grid_card_details, "setMaxLines", details.size.coerceAtLeast(1))
-            if (compact) {
-                setTextViewTextSize(R.id.widget_grid_card_name, TypedValue.COMPLEX_UNIT_SP, 8f)
-                setTextViewTextSize(R.id.widget_grid_card_room, TypedValue.COMPLEX_UNIT_SP, 7f)
-                setTextViewTextSize(R.id.widget_grid_card_start, TypedValue.COMPLEX_UNIT_SP, 7f)
-                setTextViewTextSize(R.id.widget_grid_card_end, TypedValue.COMPLEX_UNIT_SP, 7f)
+            val text = gridCardText(
+                lines, name, course.room.takeIf { week.showRoom }, course.teacher.takeIf { week.showTeacher },
+                course.examDate != null, course.exactStartTime, course.exactEndTime, current,
+                weekParityLabel(course.rawWeekText, week.number, week.totalWeeks),
+                fitsTitle = { paint.measureText(it) <= widthPx - 1 },
+                fitsDetail = { detail.measureText(it) <= widthPx - 1 },
+                fitsLocation = { digits.measureText(it) <= widthPx - 1 }
+            )
+            fun condensed(value: String?): CharSequence? {
+                if (value.isNullOrBlank() || digitScale == 1f) return value
+                return SpannableString(value).apply {
+                    setSpan(ScaleXSpan(digitScale), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
             }
+            fun bind(id: Int, value: CharSequence?, size: Float = detailSize) {
+                bindText(id, value, color)
+                setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, size)
+            }
+            bind(R.id.widget_grid_card_badge, text.badge)
+            bind(R.id.widget_grid_card_name, text.title.takeIf { it.isNotEmpty() }?.joinToString("\n"), titleSize)
+            bind(R.id.widget_grid_card_start, condensed(text.start))
+            bind(R.id.widget_grid_card_end, condensed(text.end))
+            bind(R.id.widget_grid_card_room, condensed(text.room))
+            bind(R.id.widget_grid_card_details, text.teacher, 8f)
+            setInt(R.id.widget_grid_card_name, "setMaxLines", text.title.size.coerceAtLeast(1))
+            setInt(R.id.widget_grid_card_details, "setMaxLines", 1)
         }
 
-        private fun RemoteViews.bindText(id: Int, text: String?, color: Int) {
+        private fun RemoteViews.bindText(id: Int, text: CharSequence?, color: Int) {
             setViewVisibility(id, if (text == null) View.GONE else View.VISIBLE)
             if (text != null) {
                 setTextViewText(id, text)

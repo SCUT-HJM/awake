@@ -6,20 +6,21 @@ import com.example.awake.data.export.TimetableJson
 import com.example.awake.data.local.JnuCampus
 import com.example.awake.data.local.PeriodConfigScopes
 import com.example.awake.data.local.TimetableEntity
+import com.example.awake.data.remote.AcademicTermsCache
+import com.example.awake.data.remote.JnuAuthRepository
+import com.example.awake.data.remote.RemoteAcademicYear
+import com.example.awake.data.remote.RemoteSemester
+import com.example.awake.data.remote.ScutCourseDto
+import com.example.awake.data.remote.ScutHttpException
+import com.example.awake.data.remote.SessionAvailability
+import com.example.awake.data.remote.SessionAvailabilityState
 import com.example.awake.data.repository.LocalTimetableRepository
 import com.example.awake.data.repository.ReminderCoordinator
 import com.example.awake.data.repository.SchoolScheduleRouter
+import com.example.awake.data.repository.TimetableSelectionStore
 import com.example.awake.data.repository.TimetableSyncConfirmationRequest
 import com.example.awake.data.repository.TimetableSyncConfirmationRequired
-import com.example.awake.data.repository.TimetableSelectionStore
-import com.example.awake.data.remote.RemoteAcademicYear
-import com.example.awake.data.remote.AcademicTermsCache
-import com.example.awake.data.remote.RemoteSemester
-import com.example.awake.data.remote.ScutHttpException
-import com.example.awake.data.remote.JnuAuthRepository
-import com.example.awake.data.remote.SessionAvailability
-import com.example.awake.data.remote.SessionAvailabilityState
-import com.example.awake.data.remote.ScutCourseDto
+import com.example.awake.data.widget.validTermDate
 import com.example.awake.domain.model.SchoolCode
 import com.example.awake.domain.usecase.ExistingTimetablePolicy
 import com.example.awake.domain.usecase.ImportTimetableUseCase
@@ -27,13 +28,13 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** 一个可供用户勾选的远程学期课表。key 在当前页面内唯一。 */
@@ -156,8 +157,7 @@ class TermImportViewModel(
         // 不在初始化阶段自动请求课程，避免把“当前学年”误当成唯一选项。
         val cached = academicTermsCache.years
         if (cached.isNotEmpty()) applyAcademicYears(cached)
-        // 即使有缓存也后台检查会话并更新学年列表，避免顶部状态与实际请求结果不一致。
-        loadAcademicYears(force = true)
+        // 只在进入教务选学期界面时检查会话。粘贴课表和创建空课表可离线使用。
         // 覆盖模式：就近读取当前课表名称用于顶部提示；没有当前课表时无法覆盖。
         if (importMode == ImportMode.OVERWRITE) {
             viewModelScope.launch {
@@ -500,7 +500,7 @@ class TermImportViewModel(
             _uiState.value = _uiState.value.copy(status = "请填写有效的学年、学期码和课表名称")
             return false
         }
-        val parsedStartDate = com.example.awake.data.widget.parseTimetableDate(startDate)
+        val parsedStartDate = validTermDate(startDate)
         if (parsedStartDate == null) {
             _uiState.value = _uiState.value.copy(status = "第一周日期格式应为 yyyy-MM-dd")
             return false
@@ -568,6 +568,14 @@ class TermImportViewModel(
         }
         if (selected.any { it.school == SchoolCode.JNU } && _uiState.value.selectedCampus == null) {
             _uiState.value = _uiState.value.copy(status = "请先选择暨南大学校区")
+            return
+        }
+        val invalid = selected.firstOrNull { it.label.isBlank() || validTermDate(it.startDate) == null }
+        if (invalid != null) {
+            _uiState.value = _uiState.value.copy(
+                focusedTermKey = invalid.key,
+                status = if (invalid.label.isBlank()) "请填写课表名称" else "请核对「${invalid.label}」的开学日期"
+            )
             return
         }
         val notReady = selected.firstOrNull { !it.previewed }

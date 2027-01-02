@@ -13,6 +13,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.core.graphics.ColorUtils
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.awake.R
@@ -21,6 +22,7 @@ import com.example.awake.ui.components.paletteForAccent
 import com.example.awake.ui.theme.AwakeTheme
 import com.example.awake.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -112,6 +114,21 @@ class WidgetColorTest {
             accents.forEachIndexed { index, accent ->
                 val fill = views.getChildAt(index).findViewById<ImageView>(R.id.widget_grid_card_fill)
                 assertEquals(paletteForAccent(accent, dark).background.toArgb(), fill.centerPixel())
+            }
+        }
+    }
+
+    @Test
+    fun currentAndOtherWeeksKeepReadableTextInBothThemes() {
+        for (dark in listOf(false, true)) {
+            val palette = WidgetPalette(dark)
+            for (hue in 0 until 360 step 15) {
+                val color = android.graphics.Color.HSVToColor(floatArrayOf(hue.toFloat(), 1f, 1f))
+                for (current in listOf(false, true)) {
+                    val card = palette.card(color, exam = false, isCurrent = current)
+                    val contrast = ColorUtils.calculateContrast(card.text, card.fill)
+                    assertTrue("dark=$dark hue=$hue current=$current contrast=$contrast", contrast >= 4.5)
+                }
             }
         }
     }

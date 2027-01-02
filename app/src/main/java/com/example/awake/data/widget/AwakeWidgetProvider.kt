@@ -6,6 +6,8 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import com.example.awake.AwakeApplication
@@ -26,7 +28,7 @@ import kotlinx.coroutines.sync.withLock
  * 周课表小组件：只读本地 Room，不访问网络。
  *
  * - 头部固定：【课表】【‹】【›】按钮 + 课表名/周次 + 7 天表头（星期字 + 日期号，
- *   查看本周时今天列用主题主色加深并显示圆点徽标，与 App 内一致）；
+ *   查看本周时今天列用主题主色圆形日期标记，与 App 内一致）；
  * - 主体为 ListView 集合组件（RemoteViewsService 按时间分段提供课表网格），
  *   上下滑动浏览全部节次是系统级原生支持；
  * - 【‹】【›】切换周次（增量刷新头部 + 集合视图重载，并延时重断言，
@@ -50,6 +52,13 @@ class AwakeWidgetProvider : AppWidgetProvider() {
                 pendingResult.finish()
             }
         }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle
+    ) {
+        // 桌面调整尺寸后重算行高和文字容量，保持绑定的课表与周次。
+        onUpdate(context, appWidgetManager, intArrayOf(appWidgetId))
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -127,6 +136,7 @@ class AwakeWidgetProvider : AppWidgetProvider() {
         val timetable = resolveTimetable(local, app.container.timetableSelectionStore, prefs, widgetId)
 
         val palette = WidgetPalette.from(context)
+        val dimensions = widgetDimensions(context, widgetId)
 
         // 头部视图构建（周切换与系统更新共用同一份内容；setRemoteAdapter 始终携带，
         // 意图稳定不变——桌面按 intent 判等去重，不会引起列表重绑闪烁）。
@@ -151,6 +161,8 @@ class AwakeWidgetProvider : AppWidgetProvider() {
                 "setBackgroundResource",
                 if (palette.dark) R.drawable.widget_bg_night else R.drawable.widget_bg_light
             )
+            val titleSize = if (dimensions.width < 340) 13f else 15f
+            views.setTextViewTextSize(R.id.widget_title, TypedValue.COMPLEX_UNIT_SP, titleSize)
             views.setTextColor(R.id.widget_title, palette.textPrimary)
             views.setTextColor(R.id.widget_subtitle, palette.textSecondary)
             views.setTextColor(R.id.widget_rl_head, palette.textSecondary)
@@ -180,11 +192,12 @@ class AwakeWidgetProvider : AppWidgetProvider() {
 
             val totalWeeks = timetable.totalWeeks.coerceIn(1, 30)
             val storedWeek = prefs.week(widgetId)
-            val actualWeek = currentWeekOf(timetable)
+            val actualWeek = currentWeekOf(timetable)?.coerceAtMost(totalWeeks)
             val week = if (storedWeek in 1..totalWeeks) storedWeek else actualWeek ?: 1
-            if (week != storedWeek) prefs.setWeek(widgetId, week)
+            // 未手动切周的组件继续跟随日期，浏览到本周时恢复自动跟随。
+            if (storedWeek != 0 && (week != storedWeek || week == actualWeek)) prefs.resetWeek(widgetId)
             attachRootAndNavIntents(context, views, widgetId, timetable.id, week)
-            val isCurrentWeek = actualWeek != null && week == actualWeek
+            val isCurrentWeek = week == weekContainingToday(timetable)
             views.setTextViewText(R.id.widget_title, "第 $week 周 · ${timetable.label}")
             views.setTextViewText(
                 R.id.widget_subtitle,
@@ -192,8 +205,7 @@ class AwakeWidgetProvider : AppWidgetProvider() {
             )
             views.setTextViewText(R.id.widget_empty, "本周暂无课程")
 
-            // 表头：星期字 + 当天日期号；查看本周时今天的列用主题主色加深，并显示圆点徽标
-            // （对应 App 内表头的主题色文字 + 「今」圆形徽标）。查看其他周时全部为常规色。
+            // 日期高亮仅显示在真正包含今天的那一周。
             val todayDay = if (isCurrentWeek) LocalDate.now().dayOfWeek.value else 0
             val weekStart = parseTimetableDate(timetable.startDate)
             headerIds.forEachIndexed { index, id ->
@@ -209,8 +221,10 @@ class AwakeWidgetProvider : AppWidgetProvider() {
                 }
                 views.setTextColor(
                     headerNumIds[index],
-                    if (isToday) palette.primary else palette.textSecondary
+                    if (isToday) palette.onPrimary else palette.textSecondary
                 )
+                views.setTextViewTextSize(headerNumIds[index], TypedValue.COMPLEX_UNIT_SP,
+                    if (context.resources.configuration.fontScale > 1.35f) 8f else 10f)
                 if (isToday) {
                     views.setViewVisibility(headerDotIds[index], View.VISIBLE)
                     views.setInt(headerDotIds[index], "setColorFilter", palette.primary)

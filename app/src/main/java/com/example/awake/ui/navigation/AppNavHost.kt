@@ -23,6 +23,8 @@ import com.example.awake.ui.auth.AuthScreen
 import com.example.awake.ui.auth.AuthViewModel
 import com.example.awake.ui.auth.AuthViewModelFactory
 import com.example.awake.ui.auth.JnuLoginScreen
+import com.example.awake.ui.importterm.ImportMethod
+import com.example.awake.ui.importterm.ImportMode
 import com.example.awake.ui.importterm.TermImportScreen
 import com.example.awake.ui.importterm.TermImportViewModel
 import com.example.awake.ui.importterm.TermImportViewModelFactory
@@ -82,8 +84,13 @@ fun AppNavHost(
                 auth = container.authRepository,
                 jnuAuth = container.jnuAuthRepository,
                 onLogin = { school -> navController.navigate(Routes.login(school, "timetable")) },
-                onImportAdd = { navController.navigate(Routes.schoolPicker("add")) },
-                onImportOverwrite = { navController.navigate(Routes.schoolPicker("overwrite")) },
+                onImport = { mode, method ->
+                    val action = if (mode == ImportMode.OVERWRITE) "overwrite" else "add"
+                    navController.navigate(
+                        if (method == ImportMethod.SCHOOL) Routes.schoolPicker(action)
+                        else Routes.termImport(action, method = method)
+                    )
+                },
                 onSettings = { navController.navigate(Routes.SETTINGS) },
                 onMessages = { navController.navigate(Routes.MESSAGES) },
                 hasUnreadMessages = hasUnreadMessages,
@@ -106,7 +113,8 @@ fun AppNavHost(
                 if (returnTo == "timetable") {
                     navController.popBackStack(Routes.TIMETABLE, false)
                 } else {
-                    navController.navigate(Routes.termImport("add", school)) { popUpTo(Routes.LOGIN) { inclusive = true } }
+                    // 返回原导入页，保留覆盖目标、学校及待导入项。
+                    navController.popBackStack()
                 }
             }
             if (school == "JNU") {
@@ -137,15 +145,17 @@ fun AppNavHost(
             Routes.TERM_IMPORT,
             arguments = listOf(
                 navArgument("mode") { type = NavType.StringType; defaultValue = "add" },
-                navArgument("school") { type = NavType.StringType; defaultValue = "SCUT" }
+                navArgument("school") { type = NavType.StringType; defaultValue = "SCUT" },
+                navArgument("method") { type = NavType.StringType; defaultValue = ImportMethod.SCHOOL.name }
             )
         ) { entry ->
             val mode = entry.arguments?.getString("mode") ?: "add"
             val school = entry.arguments?.getString("school") ?: "SCUT"
             val initialSchool = if (school == "JNU") com.example.awake.domain.model.SchoolCode.JNU
             else com.example.awake.domain.model.SchoolCode.SCUT
-            val importMode = if (mode == "overwrite") com.example.awake.ui.importterm.ImportMode.OVERWRITE
-            else com.example.awake.ui.importterm.ImportMode.ADD
+            val importMode = if (mode == "overwrite") ImportMode.OVERWRITE else ImportMode.ADD
+            val method = ImportMethod.entries.find { it.name == entry.arguments?.getString("method") }
+                ?: ImportMethod.SCHOOL
             val vm: TermImportViewModel = viewModel(
                 factory = TermImportViewModelFactory(
                     container.localRepository,
@@ -166,7 +176,11 @@ fun AppNavHost(
                 navController::navigateUp,
                 onDone = { navController.popBackStack(Routes.TIMETABLE, false) },
                 onLogin = { school -> navController.navigate(Routes.login(school)) },
-                onSwitchSchool = { navController.popBackStack() }
+                initialMethod = method,
+                onSwitchSchool = {
+                    if (method == ImportMethod.SCHOOL) navController.popBackStack()
+                    else navController.navigate(Routes.schoolPicker(mode))
+                }
             )
         }
         composable(Routes.SETTINGS) {

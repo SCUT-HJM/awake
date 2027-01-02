@@ -120,7 +120,6 @@ class TimetableViewModel(
     val showCourseName: StateFlow<Boolean> = displaySettings.showCourseName
     val showTeacher: StateFlow<Boolean> = displaySettings.showTeacher
     val showRoom: StateFlow<Boolean> = displaySettings.showRoom
-    val showLengthEditor: StateFlow<Boolean> = displaySettings.showLengthEditor
     /** 节次时间跟随当前课表所属学校；课表有独立配置时优先使用独立配置。 */
     val periodConfigs: StateFlow<List<com.example.awake.data.local.PeriodConfigEntity>> =
         selectedTimetable.flatMapLatest { timetable ->
@@ -242,14 +241,6 @@ class TimetableViewModel(
             currentWeek.value = targetWeek
             pendingExternalWeek = null
         }
-    }
-
-    fun setPeriodsPerScreen(count: Int) {
-        displaySettings.setPeriodsPerScreen(count)
-    }
-
-    fun closeLengthEditor() {
-        displaySettings.closeLengthEditor()
     }
 
     fun renameTimetable(id: Long, label: String) {

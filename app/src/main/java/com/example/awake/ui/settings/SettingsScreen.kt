@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.ViewWeek
 import androidx.compose.material.icons.filled.Widgets
@@ -404,14 +403,10 @@ fun SettingsScreen(
                 SettingsSection.OVERVIEW -> {
                     SettingsGroup("我的课表") {
                         SettingsOption(Icons.Default.ViewWeek, "课表显示",
-                            if (showOtherWeeks) "非本周课程半透明显示" else "仅显示本周课程"
+                            "每屏约 $periodsPerScreen 节 · " + if (showOtherWeeks) "显示非本周课程" else "仅显示本周课程"
                         ) { section = SettingsSection.DISPLAY }
-                        SettingsOption(Icons.Default.Schedule, "上课时间", "按学校和校区设置每节课的时间") {
+                        SettingsOption(Icons.Default.Schedule, "上课时间", "按学校和校区设置节次时间") {
                             section = SettingsSection.PERIODS
-                        }
-                        SettingsOption(Icons.Default.SwapVert, "课表纵向拉伸", "每屏约显示 ${periodsPerScreen} 节课") {
-                            displaySettings.requestShowLengthEditor()
-                            onBack()
                         }
                     }
                     SettingsGroup("提醒与桌面") {
@@ -439,7 +434,7 @@ fun SettingsScreen(
                         )
                     }
                     Text(
-                        "课表保存在本机，提醒和桌面小组件使用当前选中的课表。",
+                        "课表保存在本机。课前提醒使用当前课表，桌面小组件可以单独选择课表。",
                         modifier = Modifier.padding(horizontal = 4.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -487,7 +482,7 @@ fun SettingsScreen(
 
                 SettingsSection.WIDGET -> {
                     Text(
-                        "在桌面查看当前课表，点按小组件可打开对应周次。",
+                        "每个小组件可单独选择课表，点按标题或课程可打开对应周次。",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Button(onClick = ::addDesktopWidget, modifier = Modifier.fillMaxWidth()) {
@@ -710,36 +705,21 @@ fun SettingsScreen(
                 }
 
                 SettingsSection.DISPLAY -> {
-                    SettingsGroup("卡片内容") {
-                        PreferenceSwitch("课程名称", showCourseName) {
-                            displaySettings.setShowCourseName(it)
+                    CourseDisplayPreview(periodsPerScreen, showCourseName, showTeacher, showRoom, showOtherWeeks)
+                    SettingsGroup("卡片内容 · 应用和小组件") {
+                        fun update(change: (Boolean) -> Unit, value: Boolean) {
+                            change(value)
                             AwakeWidgetUpdater.requestUpdate(context, resetToCurrentWeek = false)
                         }
-                        PreferenceSwitch("教师", showTeacher) {
-                            displaySettings.setShowTeacher(it)
-                            AwakeWidgetUpdater.requestUpdate(context, resetToCurrentWeek = false)
-                        }
-                        PreferenceSwitch("上课地点", showRoom) {
-                            displaySettings.setShowRoom(it)
-                            AwakeWidgetUpdater.requestUpdate(context, resetToCurrentWeek = false)
+                        PreferenceSwitch("课程名称", showCourseName) { update(displaySettings::setShowCourseName, it) }
+                        PreferenceSwitch("上课地点", showRoom) { update(displaySettings::setShowRoom, it) }
+                        PreferenceSwitch("教师", showTeacher) { update(displaySettings::setShowTeacher, it) }
+                        PreferenceSwitch("显示非本周课程", showOtherWeeks, "淡化显示其他周次的课程") {
+                            update(displaySettings::setShowOtherWeeks, it)
                         }
                     }
-                    Text(
-                        "同时应用于课表和桌面小组件。点开课程仍可查看完整详情。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    SettingsGroup("课表布局") {
-                        PreferenceSwitch("显示非本周课程", showOtherWeeks, "以半透明显示其他周次的课程") {
-                            displaySettings.setShowOtherWeeks(it)
-                        }
-                        SettingsOption(Icons.Default.SwapVert, "课表纵向拉伸", "每屏约显示 ${periodsPerScreen} 节课") {
-                            displaySettings.requestShowLengthEditor()
-                            onBack()
-                        }
-                    }
+                    PeriodDensitySetting(periodsPerScreen, displaySettings::setPeriodsPerScreen)
                 }
-
                 SettingsSection.APPEARANCE -> {
                     SettingsGroup("选择外观") {
                         Column(Modifier.selectableGroup()) {

@@ -51,10 +51,6 @@ class TimetableDisplaySettingsStore(context: Context) {
     )
     val showRoom: StateFlow<Boolean> = _showRoom.asStateFlow()
 
-    /** 主课表页底部“课表纵向长度”编辑框，从设置页请求打开。 */
-    private val _showLengthEditor = MutableStateFlow(false)
-    val showLengthEditor: StateFlow<Boolean> = _showLengthEditor.asStateFlow()
-
     fun setShowOtherWeeks(enabled: Boolean) {
         preferences.edit().putBoolean(KEY_SHOW_OTHER_WEEKS, enabled).apply()
         _showOtherWeeks.value = enabled
@@ -79,13 +75,5 @@ class TimetableDisplaySettingsStore(context: Context) {
     fun setShowRoom(enabled: Boolean) {
         preferences.edit().putBoolean(KEY_SHOW_ROOM, enabled).apply()
         _showRoom.value = enabled
-    }
-
-    fun requestShowLengthEditor() {
-        _showLengthEditor.value = true
-    }
-
-    fun closeLengthEditor() {
-        _showLengthEditor.value = false
     }
 }

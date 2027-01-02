@@ -1,28 +1,27 @@
 package com.example.awake.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,7 +29,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -38,22 +40,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import com.example.awake.data.local.CourseSlotEntity
 import com.example.awake.data.local.PeriodConfigDefaults
 import com.example.awake.data.local.PeriodConfigEntity
 import com.example.awake.ui.theme.LocalDarkTheme
 import java.time.LocalDate
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 private val GridBackground = Color.Transparent
 private val EmptyPeriodBackgroundLight = Color(0xFFE1E7F5)
 private val EmptyPeriodBackgroundDark = Color(0xFF2B2930)
-private val TimeColumnWidth = 34.dp
-private val HeaderHeight = 40.dp
+private val TimeColumnWidth: Dp
+    @Composable get() = with(LocalDensity.current) { (9.sp.toDp() * 3.2f + 3.dp).coerceIn(34.dp, 54.dp) }
 private val DefaultRowHeight = 54.dp
 private val MinRowHeight = 44.dp
 private val MaxRowHeight = 120.dp
@@ -127,9 +127,14 @@ fun WeeklyTimetableGrid(
         // 课表区域由外层 weight 提供可用高度。periodsPerScreen 只控制一屏期望展示的节次数，
         // 用来推算纵向行高；所有节次始终渲染，超出部分可上下滚动。
         // 显式引用 BoxWithConstraintsScope，规避 UnusedBoxWithConstraintsScope 的 lint 误报。
+        // Android 大字体非线性缩放，分别按每一行的字号计算高度。
+        val headerHeight = with(density) { 17.sp.toDp() + 21.sp.toDp() + 6.dp }
+        val minimum = with(density) {
+            (16.sp.toDp() + 11.sp.toDp() * 2 + 8.dp).coerceAtLeast(MinRowHeight)
+        }
         val rowHeight = if (this@BoxWithConstraints.maxHeight != Dp.Infinity && this@BoxWithConstraints.maxHeight > 0.dp) {
-            ((this@BoxWithConstraints.maxHeight - HeaderHeight - 8.dp) / periodsPerScreen)
-                .coerceIn(MinRowHeight, MaxRowHeight)
+            ((this@BoxWithConstraints.maxHeight - headerHeight - 2.dp) / periodsPerScreen)
+                .coerceIn(minimum, maxOf(minimum, MaxRowHeight))
         } else {
             DefaultRowHeight
         }
@@ -143,83 +148,120 @@ fun WeeklyTimetableGrid(
         }
         // 末节后仍可滚动查看考试，左侧节次列沿用固定高度。
         val bodyHeights = examsByPage.map { exams -> maxOf(axis.height, exams.maxOfOrNull { it.range.bottom } ?: 0.dp) }
-        val gridHeight = HeaderHeight + bodyHeights[1]
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(vertical)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(gridHeight)
-                    .clipToBounds()
-                    .pointerInput(currentWeek, pageWidthPx) {
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                scope.launch { pageOffset.stop() }
-                            },
-                            onHorizontalDrag = { change, amount ->
-                                change.consume()
-                                val bounded = (pageOffset.value + amount)
-                                    .coerceIn(-pageWidthPx, pageWidthPx)
-                                scope.launch { pageOffset.snapTo(bounded) }
-                            },
-                            onDragEnd = {
-                                val threshold = pageWidthPx * 0.22f
-                                val direction = when {
-                                    pageOffset.value <= -threshold && currentWeek < 30 -> 1
-                                    pageOffset.value >= threshold && currentWeek > 1 -> -1
-                                    else -> 0
-                                }
-                                scope.launch {
-                                    if (direction == 0) {
-                                        pageOffset.animateTo(0f, tween(durationMillis = 180))
-                                    } else {
-                                        // 松手后继续滑到屏幕外，随后切换周次并把新页面归位。
-                                        pageOffset.animateTo(
-                                            -direction * pageWidthPx,
-                                            tween(durationMillis = 220)
-                                        )
-                                        // 先把动画页归位，再更新周次；否则更新状态的重组可能在
-                                        // pageOffset 仍为 -pageWidth 时把“下一周页面”留在当前视口。
-                                        pageOffset.snapTo(0f)
-                                        onWeekSwipe(direction)
-                                    }
-                                }
-                            },
-                            onDragCancel = {
-                                scope.launch {
+                .pointerInput(currentWeek, pageWidthPx) {
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            scope.launch { pageOffset.stop() }
+                        },
+                        onHorizontalDrag = { change, amount ->
+                            change.consume()
+                            val bounded = (pageOffset.value + amount)
+                                .coerceIn(-pageWidthPx, pageWidthPx)
+                            scope.launch { pageOffset.snapTo(bounded) }
+                        },
+                        onDragEnd = {
+                            val threshold = pageWidthPx * 0.22f
+                            val direction = when {
+                                pageOffset.value <= -threshold && currentWeek < 30 -> 1
+                                pageOffset.value >= threshold && currentWeek > 1 -> -1
+                                else -> 0
+                            }
+                            scope.launch {
+                                if (direction == 0) {
                                     pageOffset.animateTo(0f, tween(durationMillis = 180))
+                                } else {
+                                    // 松手后继续滑到屏幕外，随后切换周次并把新页面归位。
+                                    pageOffset.animateTo(
+                                        -direction * pageWidthPx,
+                                        tween(durationMillis = 220)
+                                    )
+                                    // 先把动画页归位，再更新周次；否则更新状态的重组可能在
+                                    // pageOffset 仍为 -pageWidth 时把“下一周页面”留在当前视口。
+                                    pageOffset.snapTo(0f)
+                                    onWeekSwipe(direction)
                                 }
                             }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                pageOffset.animateTo(0f, tween(durationMillis = 180))
+                            }
+                        }
+                    )
+                }
+        ) {
+            // 日期和内容共用横向偏移，只有内容区域参与纵向滚动。
+            Box(Modifier.fillMaxWidth().height(headerHeight).clipToBounds()) {
+                pages.forEachIndexed { index, page ->
+                    WeekHeader(
+                        dayNames, weekStartDate?.plusWeeks((page.week - currentWeek).toLong()),
+                        page.todayDayOfWeek,
+                        Modifier.fillMaxSize()
+                            .offset { IntOffset(((index - 1) * pageWidthPx + pageOffset.value).roundToInt(), 0) }
+                            .then(if (index == 1) Modifier else Modifier.clearAndSetSemantics {})
+                    )
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(vertical)) {
+                Box(Modifier.fillMaxWidth().height(bodyHeights[1]).clipToBounds()) {
+                    pages.forEachIndexed { index, page ->
+                        // 相邻周只用于拖动预览，读屏定位到当前周。
+                        val pageSemantics = if (index == 1) Modifier else Modifier.clearAndSetSemantics {}
+                        WeekGridPage(
+                            modifier = Modifier
+                                .requiredWidth(pageWidth)
+                                .wrapContentHeight(Alignment.Top, unbounded = true)
+                                .height(bodyHeights[index])
+                                .offset { IntOffset(((index - 1) * pageWidthPx + pageOffset.value).roundToInt(), 0) }
+                                .then(pageSemantics),
+                            page = page,
+                            totalWeeks = totalWeeks,
+                            periodByNumber = periodByNumber,
+                            axis = axis,
+                            exams = examsByPage[index],
+                            bodyHeight = bodyHeights[index],
+                            dayNames = dayNames,
+                            paletteByCourse = paletteByCourse,
+
+                            showCourseName = showCourseName,
+                            showTeacher = showTeacher,
+                            showRoom = showRoom,
+                            onCourseClick = onCourseClick,
+                            onEmptyClick = onEmptyClick
                         )
                     }
-            ) {
-                pages.forEachIndexed { index, page ->
-                    // 相邻周只用于拖动预览，读屏定位到当前周。
-                    val pageSemantics = if (index == 1) Modifier else Modifier.clearAndSetSemantics {}
-                    WeekGridPage(
-                        modifier = Modifier
-                            .requiredWidth(pageWidth)
-                            .wrapContentHeight(Alignment.Top, unbounded = true)
-                            .height(HeaderHeight + bodyHeights[index])
-                            .offset { IntOffset(((index - 1) * pageWidthPx + pageOffset.value).roundToInt(), 0) }
-                            .then(pageSemantics),
-                        page = page,
-                        totalWeeks = totalWeeks,
-                        periodByNumber = periodByNumber,
-                        axis = axis,
-                        exams = examsByPage[index],
-                        bodyHeight = bodyHeights[index],
-                        dayNames = dayNames,
-                        paletteByCourse = paletteByCourse,
-                        weekStartDate = weekStartDate?.plusWeeks((page.week - currentWeek).toLong()),
-                        showCourseName = showCourseName,
-                        showTeacher = showTeacher,
-                        showRoom = showRoom,
-                        onCourseClick = onCourseClick,
-                        onEmptyClick = onEmptyClick
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeekHeader(days: List<String>, monday: LocalDate?, today: Int?, modifier: Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val dateSize = with(LocalDensity.current) { 21.sp.toDp().coerceAtLeast(21.dp) }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text("节次", Modifier.width(TimeColumnWidth), style = MaterialTheme.typography.labelSmall,
+            color = scheme.onSurfaceVariant)
+        days.forEachIndexed { index, label ->
+            val active = today == index + 1
+            val date = monday?.plusDays(index.toLong())
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(label, fontWeight = FontWeight.Bold, fontSize = 13.sp, lineHeight = 17.sp,
+                    color = if (active) scheme.primary else scheme.onSurface)
+                Box(
+                    Modifier.size(dateSize).background(if (active) scheme.primary else Color.Transparent, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = date?.dayOfMonth?.toString().orEmpty(),
+                        color = if (active) scheme.onPrimary else scheme.onSurfaceVariant,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 11.sp, lineHeight = 14.sp,
+                        modifier = if (active) Modifier.semantics { contentDescription = "今天，周$label" } else Modifier
                     )
                 }
             }
@@ -238,7 +280,6 @@ private fun WeekGridPage(
     bodyHeight: Dp,
     dayNames: List<String>,
     paletteByCourse: Map<Long, CoursePalette>,
-    weekStartDate: LocalDate?,
     showCourseName: Boolean,
     showTeacher: Boolean,
     showRoom: Boolean,
@@ -253,7 +294,7 @@ private fun WeekGridPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = TimeColumnWidth)
-                    .offset(y = HeaderHeight + range.top)
+                    .offset(y = range.top)
                     .height(range.height)
                     .background(
                         if (LocalDarkTheme.current) {
@@ -266,7 +307,7 @@ private fun WeekGridPage(
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                     maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -274,17 +315,6 @@ private fun WeekGridPage(
         }
         Row(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.width(TimeColumnWidth)) {
-                Box(
-                    modifier = Modifier.height(HeaderHeight).fillMaxWidth(),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(
-                        "节次",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
                 Box(modifier = Modifier.height(axis.height).fillMaxWidth()) {
                     axis.rows.forEach { row ->
                         val period = row.period
@@ -300,15 +330,18 @@ private fun WeekGridPage(
                             Column(modifier = Modifier.padding(start = 2.dp, top = 4.dp)) {
                                 Text(
                                     text = period.toString(),
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelMedium.copy(lineHeight = 16.sp),
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 config?.let { listOf(it.startTime, it.endTime) }?.forEach { text ->
                                     Text(
                                         text = text,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp, lineHeight = 11.sp, letterSpacing = 0.sp
+                                        ),
+                                        maxLines = 1,
+                                        fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
@@ -322,44 +355,6 @@ private fun WeekGridPage(
                 val day = index + 1
                 val dayCourses = page.courses.filter { it.dayOfWeek == day }
                 Column(modifier = Modifier.width(dayColumnWidth)) {
-                    Box(
-                        modifier = Modifier.height(HeaderHeight).fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            // 今天所在列用主题主色加深刻画（仅本周页传入 todayDayOfWeek，
-                            // 相邻周页固定为 null，不会在其他周出现）；其余列加深为 onSurface。
-                            val todayColor = if (page.todayDayOfWeek == day) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                            Text(
-                                text = name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = todayColor
-                            )
-                            Text(
-                                text = weekStartDate?.plusDays((day - 1).toLong())?.dayOfMonth?.toString()
-                                    ?: day.toString(),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = todayColor
-                            )
-                            if (page.todayDayOfWeek == day) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .width(14.dp)
-                                        .height(3.dp)
-                                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.height(16.dp))
-                            }
-                        }
-                    }
                     Box(
                         modifier = Modifier.height(bodyHeight).fillMaxWidth()
                     ) {

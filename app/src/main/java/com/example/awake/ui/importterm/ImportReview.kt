@@ -67,7 +67,11 @@ internal fun ImportActionBar(
                     else -> "导入课表"
                 }
                 Button(onClick = onAction, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-                    Text("$action · ${staged.size} 份 · $count 门课程")
+                    if (!busy && !showSources && staged.singleOrNull()?.isBlank == true) {
+                        Text("保存空课表")
+                    } else {
+                        Text("$action · ${staged.size} 份 · $count 门课程")
+                    }
                 }
             }
         }

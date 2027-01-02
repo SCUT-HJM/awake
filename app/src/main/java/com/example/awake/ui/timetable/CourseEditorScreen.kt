@@ -1,20 +1,20 @@
 package com.example.awake.ui.timetable
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.material3.FilterChip
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,10 +38,15 @@ fun CourseEditorScreen(viewModel: CourseEditorViewModel, onBack: () -> Unit, onD
         state.masterId > 0 -> "添加时段"
         else -> "添加课程"
     }
+    val nameMissing = state.error != null && state.name.isBlank()
+    val scroll = rememberScrollState()
+    androidx.compose.runtime.LaunchedEffect(nameMissing) {
+        if (nameMissing) scroll.animateScrollTo(0)
+    }
     val hint = when {
-        state.sectionId > 0 -> "修改会更新该课程的主信息和这个时段；被修改的同步时段不会被下次同步无提示覆盖。"
-        state.masterId > 0 -> "为当前课程添加一个时间/地点不同的时段。"
-        else -> "添加到当前课表的本地课程；同名同教师的课程会自动归并入同一门课。"
+        state.sectionId > 0 -> "修改课程名称会影响整门课，时间和教室只改当前时段。"
+        state.masterId > 0 -> "为这门课添加另一组上课时间和地点。"
+        else -> "同名且教师相同的课程会合并为一门课。"
     }
     Scaffold(
         topBar = {
@@ -49,7 +54,7 @@ fun CourseEditorScreen(viewModel: CourseEditorViewModel, onBack: () -> Unit, onD
                 title = { Text(title) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
@@ -71,7 +76,7 @@ fun CourseEditorScreen(viewModel: CourseEditorViewModel, onBack: () -> Unit, onD
             modifier = Modifier
                 .padding(padding)
                 .padding(horizontal = 18.dp, vertical = 12.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (state.periods.isEmpty()) {
@@ -85,6 +90,8 @@ fun CourseEditorScreen(viewModel: CourseEditorViewModel, onBack: () -> Unit, onD
                 value = state.name,
                 onValueChange = viewModel::setName,
                 label = { Text("课程名称") },
+                isError = nameMissing,
+                supportingText = if (nameMissing) ({ Text(state.error.orEmpty()) }) else null,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
@@ -102,7 +109,10 @@ fun CourseEditorScreen(viewModel: CourseEditorViewModel, onBack: () -> Unit, onD
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
-            Text("上课星期", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "${weekdayLabels.getOrNull(state.dayOfWeek - 1).orEmpty()} · ${periodRange(state.startPeriod, state.endPeriod)}",
+                style = MaterialTheme.typography.titleMedium
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 weekdayLabels.forEachIndexed { index, label ->
                     FilterChip(selected = state.dayOfWeek == index + 1, onClick = { viewModel.setDay(index + 1) }, label = { Text(label) })
@@ -125,7 +135,7 @@ fun CourseEditorScreen(viewModel: CourseEditorViewModel, onBack: () -> Unit, onD
                     onConfirm = viewModel::applyWeekSelection
                 )
             }
-            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (!nameMissing) state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }
 }

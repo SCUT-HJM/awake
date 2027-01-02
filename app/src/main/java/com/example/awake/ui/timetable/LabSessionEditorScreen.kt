@@ -1,6 +1,5 @@
 package com.example.awake.ui.timetable
 
-import android.content.res.Configuration
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,14 +12,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,31 +25,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimeInput
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.awake.domain.usecase.LabSessionPlanner
 import com.example.awake.domain.usecase.SessionKind
-import java.time.Instant
-import java.time.LocalDate
+import com.example.awake.ui.components.TimetableDatePickerDialog
 import java.time.LocalTime
-import java.time.ZoneOffset
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,7 +59,7 @@ fun LabSessionEditorScreen(
                 title = { Text("添加${viewModel.kind.label}") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
@@ -167,6 +155,9 @@ fun LabSessionEditorScreen(
                             }
                             if (entry.hasInvalidTimeRange) {
                                 Text("结束时间须晚于开始时间", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            } else if (entry.startTime != null && entry.endTime != null) {
+                                val minutes = java.time.Duration.between(entry.startTime, entry.endTime).toMinutes()
+                                Text("考试时长 $minutes 分钟", style = MaterialTheme.typography.bodySmall)
                             }
                         } else {
                             PeriodRangePicker(
@@ -199,8 +190,9 @@ fun LabSessionEditorScreen(
 
     datePickerIndex?.let { index ->
         val startDate = state.startDate ?: return@let
-        LabDatePickerDialog(
-            startDate = startDate,
+        TimetableDatePickerDialog(
+            firstDay = startDate,
+            lastDay = startDate.plusWeeks(LabSessionPlanner.MAX_WEEK.toLong()).minusDays(1),
             initial = state.entries.getOrNull(index)?.date,
             onDismiss = { datePickerIndex = null },
             onConfirm = { date ->
@@ -244,69 +236,3 @@ private fun ExamTimeField(
         )
     }
 }
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun LabDatePickerDialog(
-    startDate: LocalDate,
-    initial: LocalDate?,
-    onDismiss: () -> Unit,
-    onConfirm: (LocalDate) -> Unit
-) {
-    val selectableDates = remember(startDate) { labSelectableDates(startDate) }
-    val initialDateMillis = (initial ?: LocalDate.now()).toUtcMillis()
-    val configuration = LocalConfiguration.current
-    val chineseConfiguration = remember(configuration) {
-        Configuration(configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
-    }
-
-    CompositionLocalProvider(LocalConfiguration provides chineseConfiguration) {
-        val pickerState = rememberDatePickerState(
-            initialSelectedDateMillis = initialDateMillis.takeIf(selectableDates::isSelectableDate),
-            initialDisplayedMonthMillis = initialDateMillis,
-            selectableDates = selectableDates
-        )
-        DatePickerDialog(
-            onDismissRequest = onDismiss,
-            confirmButton = {
-                val selectedDate = pickerState.selectedDateMillis?.takeIf(selectableDates::isSelectableDate)
-                TextButton(
-                    onClick = { selectedDate?.let { onConfirm(it.toUtcLocalDate()) } },
-                    enabled = selectedDate != null
-                ) { Text("确定") }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-        ) {
-            // 弹窗有自己的 Compose 根节点，需要在内容中提供中文配置和资源。
-            val context = LocalContext.current
-            val chineseContext = remember(context, chineseConfiguration) {
-                context.createConfigurationContext(chineseConfiguration)
-            }
-            CompositionLocalProvider(
-                LocalConfiguration provides chineseConfiguration,
-                LocalContext provides chineseContext
-            ) {
-                DatePicker(state = pickerState)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-private fun labSelectableDates(startDate: LocalDate): SelectableDates {
-    val lastDate = startDate.plusWeeks(LabSessionPlanner.MAX_WEEK.toLong()).minusDays(1)
-    return object : SelectableDates {
-        override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-            val date = utcTimeMillis.toUtcLocalDate()
-            return !date.isBefore(startDate) && !date.isAfter(lastDate)
-        }
-
-        override fun isSelectableYear(year: Int): Boolean = year in startDate.year..lastDate.year
-    }
-}
-
-private fun LocalDate.toUtcMillis(): Long =
-    atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-
-private fun Long.toUtcLocalDate(): LocalDate =
-    Instant.ofEpochMilli(this).atZone(ZoneOffset.UTC).toLocalDate()

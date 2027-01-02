@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -34,7 +35,7 @@ internal fun PeriodRangePicker(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         PeriodPicker("开始节次", start, periods, true, onStart)
-        PeriodPicker("结束节次", end, periods, false, onEnd)
+        PeriodPicker("结束节次", end, periods.filter { it.period >= start }, false, onEnd)
     }
 }
 
@@ -62,7 +63,13 @@ private fun PeriodPicker(
                 val times = if (config.startTime.isBlank()) "原节次" else "${config.startTime}–${config.endTime}"
                 DropdownMenuItem(
                     text = { Text("第 ${config.period} 节 · $times") },
-                    onClick = { onSelect(config.period); expanded = false }
+                    trailingIcon = if (config.period == period) {
+                        { Icon(Icons.Default.Check, contentDescription = "已选") }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        onSelect(config.period)
+                    }
                 )
             }
         }

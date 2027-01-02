@@ -1,11 +1,9 @@
 package com.example.awake.ui.importterm
 
-import com.example.awake.ui.components.TimetableSyncReviewDialog
-
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,19 +11,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CalendarToday
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
@@ -54,18 +50,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.awake.data.local.JnuCampus
+import com.example.awake.data.widget.validTermDate
 import com.example.awake.domain.model.SchoolCode
+import com.example.awake.ui.components.TermStartField
+import com.example.awake.ui.components.TimetableSyncReviewDialog
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
 
-private enum class ImportMethod { SCHOOL, JSON, BLANK }
+enum class ImportMethod { SCHOOL, JSON, BLANK }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,12 +75,13 @@ fun TermImportScreen(
     onBack: () -> Unit,
     onDone: () -> Unit,
     onLogin: (String) -> Unit = {},
-    onSwitchSchool: () -> Unit = {}
+    onSwitchSchool: () -> Unit = {},
+    initialMethod: ImportMethod = ImportMethod.SCHOOL
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showCustomTermDialog by remember { mutableStateOf(false) }
     var jsonText by remember { mutableStateOf("") }
-    var blankLabel by remember { mutableStateOf("") }
+    var blankLabel by rememberSaveable { mutableStateOf("") }
     var termMenuExpanded by remember { mutableStateOf(false) }
     var academicYearMenuExpanded by remember { mutableStateOf(false) }
     var semesterMenuExpanded by remember { mutableStateOf(false) }
@@ -88,7 +90,9 @@ fun TermImportScreen(
     val focused = staged.firstOrNull { it.key == state.focusedTermKey } ?: staged.lastOrNull()
     var addingAnother by rememberSaveable(focused?.key, focused?.previewed) { mutableStateOf(false) }
     val showSources = focused == null || addingAnother
-    var method by rememberSaveable(showSources) { mutableStateOf(ImportMethod.SCHOOL) }
+    var method by rememberSaveable(showSources) {
+        mutableStateOf(if (focused == null) initialMethod else ImportMethod.SCHOOL)
+    }
     val focus = LocalFocusManager.current
     val sourceList = rememberLazyListState()
     val reviewList = rememberLazyListState()
@@ -99,6 +103,7 @@ fun TermImportScreen(
 
     fun navigateBack() {
         when {
+            showSources && focused == null && initialMethod != ImportMethod.SCHOOL -> onBack()
             showSources && method != ImportMethod.SCHOOL -> method = ImportMethod.SCHOOL
             addingAnother && focused != null -> addingAnother = false
             else -> onBack()
@@ -108,10 +113,9 @@ fun TermImportScreen(
         if (!state.busy) navigateBack()
     }
 
-    // 刚从官方登录页返回时，导入页可能已缓存过一次失败状态；这里在登录态
-    // 从 false 变为 true 后强制重新读取一次学年列表。
-    LaunchedEffect(state.isLoggedIn, state.selectedSchool) {
-        if (state.isLoggedIn) {
+    // 从登录页返回也会重新进入此组合，重新检查会话并加载学年。
+    if (showSources && method == ImportMethod.SCHOOL) {
+        LaunchedEffect(state.isLoggedIn, state.selectedSchool) {
             viewModel.loadAcademicYears(force = true)
         }
     }
@@ -128,7 +132,7 @@ fun TermImportScreen(
                 }) },
                 navigationIcon = {
                     IconButton(onClick = ::navigateBack, enabled = !state.busy) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
@@ -235,7 +239,7 @@ fun TermImportScreen(
                             onClick = { viewModel.stageJsonText(jsonText) },
                             enabled = !state.busy && state.previewingTermKey == null && jsonText.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("暂存到待导入") }
+                        ) { Text("解析并核对课程") }
                     }
                 } else item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -258,10 +262,10 @@ fun TermImportScreen(
                             },
                             enabled = !state.busy && state.previewingTermKey == null && blankLabel.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("暂存到待导入") }
+                        ) { Text("下一步，设置开学日期") }
                     }
                 }
-            } else if (focused != null) {
+            } else {
                 if (state.mode == ImportMode.OVERWRITE) {
                     item {
                         Text(
@@ -663,20 +667,14 @@ private fun SelectedTermEditor(
             OutlinedTextField(
                 value = term.label,
                 onValueChange = onLabelChange,
+                isError = term.label.isBlank(),
+                supportingText = if (term.label.isBlank()) ({ Text("请填写课表名称") }) else null,
                 label = { Text("课表名称") },
                 singleLine = true,
                 enabled = enabled,
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
-                value = term.startDate,
-                onValueChange = onStartDateChange,
-                label = { Text("第一周周一（yyyy-MM-dd）") },
-                supportingText = { Text("用于周次计算、提醒和日历导出") },
-                singleLine = true,
-                enabled = enabled,
-                modifier = Modifier.fillMaxWidth()
-            )
+            TermStartField(term.startDate, onStartDateChange, enabled)
         }
     }
 }
@@ -699,11 +697,11 @@ private fun CustomTermDialog(
                 OutlinedTextField(xnm, { xnm = it.filter(Char::isDigit) }, label = { Text("学年起始年（xnm）") }, singleLine = true)
                 OutlinedTextField(xqm, { xqm = it.filter(Char::isDigit) }, label = { Text("学期码（xqm）") }, singleLine = true)
                 OutlinedTextField(label, { label = it }, label = { Text("课表名称") }, singleLine = true)
-                OutlinedTextField(startDate, { startDate = it }, label = { Text("第一周周一") }, supportingText = { Text("格式：yyyy-MM-dd") }, singleLine = true)
+                TermStartField(startDate, { startDate = it })
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        confirmButton = { Button(onClick = { onConfirm(xnm, xqm, label, startDate) }) { Text("添加") } }
+        confirmButton = { Button(enabled = validTermDate(startDate) != null, onClick = { onConfirm(xnm, xqm, label, startDate) }) { Text("添加") } }
     )
 }
 

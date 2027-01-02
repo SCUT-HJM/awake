@@ -1,9 +1,6 @@
 package com.example.awake.ui.timetable
 
-import com.example.awake.ui.components.TimetableSyncReviewDialog
-
 import android.content.Intent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,74 +8,68 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.Slider
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.awake.data.local.TimetableEntity
-import com.example.awake.data.repository.TimetableDisplaySettingsStore
+import com.example.awake.ui.components.TimetableSyncReviewDialog
 import com.example.awake.ui.components.WeeklyTimetableGrid
+import com.example.awake.ui.importterm.ImportMethod
+import com.example.awake.ui.importterm.ImportMode
 import com.example.awake.ui.theme.LocalDarkTheme
 import com.example.awake.ui.theme.timetableBackground
-import java.text.SimpleDateFormat
 import java.time.LocalDate
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,8 +78,7 @@ fun TimetableScreen(
     auth: com.example.awake.data.remote.ScutAuthRepository,
     jnuAuth: com.example.awake.data.remote.JnuAuthRepository,
     onLogin: (String) -> Unit,
-    onImportAdd: () -> Unit,
-    onImportOverwrite: () -> Unit,
+    onImport: (ImportMode, ImportMethod) -> Unit,
     onSettings: () -> Unit,
     onMessages: () -> Unit,
     hasUnreadMessages: Boolean,
@@ -107,7 +97,6 @@ fun TimetableScreen(
     val showCourseName by viewModel.showCourseName.collectAsStateWithLifecycle()
     val showTeacher by viewModel.showTeacher.collectAsStateWithLifecycle()
     val showRoom by viewModel.showRoom.collectAsStateWithLifecycle()
-    val showLengthEditor by viewModel.showLengthEditor.collectAsStateWithLifecycle()
     val periodConfigs by viewModel.periodConfigs.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val syncState by viewModel.syncState.collectAsStateWithLifecycle()
@@ -121,13 +110,12 @@ fun TimetableScreen(
         auth.isAuthenticated()
     }
     var showControlSheet by rememberSaveable { mutableStateOf(false) }
-    // 「+」与「创建课表」共用的模式选择弹窗。
-    var showImportModeDialog by remember { mutableStateOf(false) }
+    var importMode by rememberSaveable { mutableStateOf<ImportMode?>(null) }
     val context = LocalContext.current
 
-    // 推算真实“当前周”：默认定位与本周标记共用。
-    val actualCurrentWeek = remember(selectedTimetable?.id, selectedTimetable?.startDate) {
-        com.example.awake.data.widget.currentWeekOf(selectedTimetable)
+    // 学期开始之前或结束之后不标记“本周”。
+    val actualCurrentWeek = remember(selectedTimetable, LocalDate.now()) {
+        com.example.awake.data.widget.weekContainingToday(selectedTimetable)
     }
     // 查看本周时标记今天所在列（周一=1…周日=7），用于表头加深刻画。
     val todayDayOfWeek = if (actualCurrentWeek != null && week == actualCurrentWeek) {
@@ -165,9 +153,17 @@ fun TimetableScreen(
             ) {
                 CompactTimetableHeader(
                     week = week,
+                    label = selectedTimetable?.label,
                     isCurrentWeek = week == actualCurrentWeek,
+                    onThisWeek = actualCurrentWeek?.takeIf { it != week }?.let { target -> { viewModel.selectWeek(target) } },
                     date = formatWeekDate(selectedTimetable, week),
-                    onImport = { showImportModeDialog = true },
+                    onAddCourse = {
+                        selectedId?.let { id ->
+                            val period = periodConfigs.firstOrNull { !it.isEmpty }?.period ?: 1
+                            onAddCourse(id, todayDayOfWeek ?: 1, period)
+                        }
+                    },
+                    onCreateTimetable = { importMode = ImportMode.ADD },
                     onRefresh = viewModel::refresh,
                     refreshEnabled = syncState != TimetableSyncState.REFRESHING && selectedTimetable != null,
                     onMore = { showControlSheet = true },
@@ -190,13 +186,19 @@ fun TimetableScreen(
                 )
 
                 if (tables.isEmpty()) {
-                    EmptyTimetableState(
-                        loggedIn = isLoggedIn,
-                        onLogin = { onLogin(selectedSchoolCode) },
-                        onImport = onImportAdd,
+                    TimetableSources(
+                        title = "还没有课表",
+                        onChoose = { onImport(ImportMode.ADD, it) },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
+                    SyncBanner(
+                        state = syncState,
+                        message = message,
+                        onLogin = { onLogin(selectedSchoolCode) },
+                        onRetry = viewModel::refresh,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
                     val pageSet = adjacentWeekPages?.takeIf { it.current.week == week }
                     val currentPage = pageSet?.current
                     val previousPage = pageSet?.previous
@@ -238,18 +240,6 @@ fun TimetableScreen(
                     )
                 }
             }
-            if (tables.isNotEmpty()) {
-                SyncBanner(
-                    state = syncState,
-                    message = message,
-                    onLogin = { onLogin(selectedSchoolCode) },
-                    onRetry = viewModel::refresh,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 66.dp)
-                        .padding(horizontal = 12.dp)
-                )
-            }
         }
     }
     if (showControlSheet) {
@@ -271,38 +261,17 @@ fun TimetableScreen(
                 onDelete = viewModel::deleteTimetable,
                 onCreateTimetable = {
                     showControlSheet = false
-                    showImportModeDialog = true
+                    importMode = ImportMode.ADD
+                },
+                onOverwrite = {
+                    showControlSheet = false
+                    importMode = ImportMode.OVERWRITE
                 },
                 onClose = { showControlSheet = false }
             )
         }
     }
 
-    if (showLengthEditor) {
-        ModalBottomSheet(
-            onDismissRequest = viewModel::closeLengthEditor,
-            modifier = Modifier.navigationBarsPadding(),
-            scrimColor = Color.Transparent
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("一屏约显示 $periodsPerScreen 节", style = MaterialTheme.typography.titleMedium)
-                Slider(
-                    value = periodsPerScreen.toFloat(),
-                    onValueChange = { viewModel.setPeriodsPerScreen(it.roundToInt()) },
-                    valueRange = TimetableDisplaySettingsStore.MIN_PERIODS_PER_SCREEN.toFloat()
-                        ..TimetableDisplaySettingsStore.MAX_PERIODS_PER_SCREEN.toFloat(),
-                    steps = TimetableDisplaySettingsStore.MAX_PERIODS_PER_SCREEN -
-                        TimetableDisplaySettingsStore.MIN_PERIODS_PER_SCREEN - 1
-                )
-            }
-        }
-    }
     if (pendingSyncConfirm) {
         AlertDialog(
             onDismissRequest = { viewModel.cancelSyncConfirm() },
@@ -331,62 +300,31 @@ fun TimetableScreen(
         )
     }
 
-    if (showImportModeDialog) {
-        AlertDialog(
-            onDismissRequest = { showImportModeDialog = false },
-            title = { Text("创建新课表") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val currentTable = selectedTimetable
-                    Text(
-                        if (currentTable != null) {
-                            "“${currentTable.label}”是当前课表。选择本次创建方式："
-                        } else {
-                            "选择本次创建方式："
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        "添加新课表：可多选学期/JSON，全部导入为独立课表。\n" +
-                            "覆盖当前课表：只能保留一份，导入时替换当前课表内容（学期信息一并更新）。",
-                        style = MaterialTheme.typography.bodySmall
-                    )
+    importMode?.let { mode ->
+        ModalBottomSheet(
+            onDismissRequest = { importMode = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            TimetableSources(
+                title = if (mode == ImportMode.OVERWRITE) "覆盖「${selectedTimetable?.label}」" else "创建或导入课表",
+                onChoose = { method ->
+                    importMode = null
+                    onImport(mode, method)
                 }
-            },
-            confirmButton = {
-                // 所有操作按钮竖排，避免取消与主按钮重叠。
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(
-                        onClick = {
-                            showImportModeDialog = false
-                            onImportAdd()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("添加新课表") }
-                    OutlinedButton(
-                        onClick = {
-                            showImportModeDialog = false
-                            onImportOverwrite()
-                        },
-                        enabled = selectedTimetable != null,
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("覆盖当前课表") }
-                    TextButton(
-                        onClick = { showImportModeDialog = false },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("取消") }
-                }
-            }
-        )
+            )
+        }
     }
 }
+
 @Composable
 private fun CompactTimetableHeader(
     week: Int,
+    label: String?,
     isCurrentWeek: Boolean,
+    onThisWeek: (() -> Unit)?,
     date: String?,
-    onImport: () -> Unit,
+    onAddCourse: () -> Unit,
+    onCreateTimetable: () -> Unit,
     onRefresh: () -> Unit,
     refreshEnabled: Boolean,
     onMore: () -> Unit,
@@ -395,6 +333,7 @@ private fun CompactTimetableHeader(
     onMessages: () -> Unit,
     hasUnreadMessages: Boolean
 ) {
+    var addOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
@@ -405,21 +344,24 @@ private fun CompactTimetableHeader(
     ) {
         Column(
             modifier = Modifier.weight(1f)
-                .clickable(role = Role.Button, onClickLabel = "打开课表选项", onClick = onMore)
+                .clickable(enabled = label != null, role = Role.Button, onClickLabel = "打开课表选项", onClick = onMore)
                 .heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.Center
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (isCurrentWeek) "第 $week 周 · 本周" else "第 $week 周",
+                    text = if (label == null) "Awake 课表" else "第 $week 周 · $label",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                Icon(Icons.Default.ExpandMore, contentDescription = "打开课表选项", modifier = Modifier.size(20.dp))
+                if (label != null) Icon(Icons.Default.ExpandMore, contentDescription = "打开课表选项", modifier = Modifier.size(20.dp))
             }
             Text(
-                text = date ?: "本地优先 · 离线可看",
+                text = date?.let { if (isCurrentWeek) "$it · 本周" else it } ?: "本地优先 · 离线可看",
+                overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (isCurrentWeek) FontWeight.Medium else FontWeight.Normal,
                 color = if (isCurrentWeek) {
@@ -430,8 +372,35 @@ private fun CompactTimetableHeader(
                 maxLines = 1
             )
         }
-        IconButton(onClick = onImport) {
-            Icon(Icons.Default.Add, contentDescription = "导入课表")
+        if (onThisWeek != null) {
+            TextButton(
+                onClick = onThisWeek,
+                modifier = Modifier.semantics { contentDescription = "回到本周" },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)
+            ) { Text("本周", maxLines = 1) }
+        }
+        if (label != null) {
+            Box {
+                IconButton(onClick = { addOpen = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "添加")
+                }
+                DropdownMenu(expanded = addOpen, onDismissRequest = { addOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("添加课程") },
+                        onClick = {
+                            addOpen = false
+                            onAddCourse()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("创建或导入课表") },
+                        onClick = {
+                            addOpen = false
+                            onCreateTimetable()
+                        }
+                    )
+                }
+            }
         }
         IconButton(onClick = onSettings) {
             Icon(Icons.Default.Settings, contentDescription = "设置")
@@ -477,49 +446,34 @@ private fun CompactTimetableHeader(
 }
 
 @Composable
-private fun EmptyTimetableState(
-    loggedIn: Boolean,
-    onLogin: () -> Unit,
-    onImport: () -> Unit,
+internal fun TimetableSources(
+    title: String,
+    onChoose: (ImportMethod) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(26.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = if (LocalDarkTheme.current) {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                } else {
-                    Color(0xFFE8F1F3)
-                }
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text("还没有课表", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    if (loggedIn) {
-                        "导入学期后即可在周视图查看；也可以创建空课表手动添加，或粘贴分享的课表 JSON。"
-                    } else {
-                        "登录学校官方页面导入课表；也可以创建空课表手动添加，或粘贴分享的课表 JSON。"
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (!loggedIn) {
-                    Button(onClick = onLogin, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.Login, contentDescription = null)
-                        Text("  官方登录")
-                    }
-                }
-                Button(onClick = onImport, modifier = Modifier.fillMaxWidth()) { Text("创建或导入课表") }
-            }
-            }
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(
+            "选择一种方式，核对后再保存到本机。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        Button(onClick = { onChoose(ImportMethod.SCHOOL) }, modifier = Modifier.fillMaxWidth()) {
+            Text("从教务导入")
+        }
+        OutlinedButton(onClick = { onChoose(ImportMethod.JSON) }, modifier = Modifier.fillMaxWidth()) {
+            Text("粘贴分享课表")
+        }
+        OutlinedButton(onClick = { onChoose(ImportMethod.BLANK) }, modifier = Modifier.fillMaxWidth()) {
+            Text("新建空课表")
         }
     }
+}
 
 @Composable
 private fun SyncBanner(
@@ -531,11 +485,11 @@ private fun SyncBanner(
 ) {
     when (state) {
         TimetableSyncState.IDLE -> Unit
-        TimetableSyncState.REFRESHING -> StatusBanner("正在同步，旧课表仍可查看…", Color(0xFF557A8A), showProgress = true, modifier = modifier)
+        TimetableSyncState.REFRESHING -> StatusBanner("正在同步，旧课表仍可查看…", MaterialTheme.colorScheme.primary, showProgress = true, modifier = modifier)
         TimetableSyncState.SUCCESS -> message?.let { StatusBanner(it, MaterialTheme.colorScheme.primary, modifier = modifier) }
         TimetableSyncState.OFFLINE -> StatusBanner(
             "当前显示本地课表，网络不可用；重试不会覆盖旧数据。",
-            Color(0xFF9B6B2F),
+            MaterialTheme.colorScheme.tertiary,
             icon = Icons.Default.CloudOff,
             action = onRetry,
             modifier = modifier
@@ -569,10 +523,10 @@ private fun StatusBanner(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = color.copy(alpha = 0.95f),
+        color = color.copy(alpha = 0.10f),
         shape = RoundedCornerShape(14.dp),
         modifier = modifier.fillMaxWidth(),
-        shadowElevation = 8.dp
+        shadowElevation = 0.dp
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -580,33 +534,23 @@ private fun StatusBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (showProgress) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurface)
             }
-            icon?.let { Icon(it, contentDescription = null, tint = Color.White) }
+            icon?.let { Icon(it, contentDescription = null, tint = color) }
             Text(
                 text,
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
-            action?.let { TextButton(onClick = it) { Text(actionLabel, color = Color.White) } }
+            action?.let { TextButton(onClick = it) { Text(actionLabel, color = MaterialTheme.colorScheme.onSurface) } }
         }
     }
 }
 
-private fun formatSyncTime(timestamp: Long?): String = timestamp?.let {
-    SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(it))
-} ?: "尚未同步"
-
-
 private fun formatWeekDate(timetable: TimetableEntity?, week: Int): String? = runCatching {
     val start = com.example.awake.data.widget.parseTimetableDate(timetable?.startDate) ?: return null
     val date = start.plusWeeks((week - 1).coerceAtLeast(0).toLong())
-    SimpleDateFormat("yyyy/M/d", Locale.CHINA).format(
-        java.sql.Date.valueOf(date.toString())
-    )
+    val end = date.plusDays(6)
+    "${date.monthValue}/${date.dayOfMonth} – ${end.monthValue}/${end.dayOfMonth}"
 }.getOrNull()
-
-
-
-

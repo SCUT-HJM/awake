@@ -49,8 +49,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.awake.data.local.TimetableEntity
-import com.example.awake.data.widget.parseTimetableDate
+import com.example.awake.data.widget.validTermDate
 import com.example.awake.ui.components.GridLegend
+import com.example.awake.ui.components.TermStartField
 import kotlin.math.roundToInt
 
 @Composable
@@ -67,6 +68,7 @@ internal fun TimetableControlSheet(
     onEditStartDate: (Long, String) -> Unit,
     onDelete: (Long) -> Unit,
     onCreateTimetable: () -> Unit,
+    onOverwrite: () -> Unit,
     onClose: () -> Unit
 ) {
     var renameId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -152,6 +154,7 @@ internal fun TimetableControlSheet(
                                 selected = table.id == selectedId,
                                 onSelect = { if (table.id != selectedId) onTimetableChange(table.id) },
                                 onRename = { renameId = table.id },
+                                onOverwrite = onOverwrite,
                                 onDelete = { deleteId = table.id }
                             )
                         }
@@ -188,26 +191,12 @@ internal fun TimetableControlSheet(
     }
     tables.find { it.id == editDateId }?.let { target ->
         var date by rememberSaveable(target.id) { mutableStateOf(target.startDate.orEmpty()) }
-        // 兼容旧的非补零输入，但不接受解析器自动校正到月底的日期。
-        val validDate = remember(date) {
-            parseTimetableDate(date)?.let { it.dayOfMonth == date.trim().substringAfterLast('-').toIntOrNull() } == true
-        }
+        val validDate = validTermDate(date) != null
         AlertDialog(
             onDismissRequest = { editDateId = null },
             title = { Text("修改开学时间") },
             text = {
-                OutlinedTextField(
-                    value = date,
-                    onValueChange = { date = it },
-                    label = { Text("第一周周一日期") },
-                    placeholder = { Text("yyyy-MM-dd") },
-                    supportingText = {
-                        Text(if (date.isNotBlank() && !validDate) "请输入有效日期，例如 2026-08-31" else "课表会根据这个日期计算周次")
-                    },
-                    isError = date.isNotBlank() && !validDate,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                TermStartField(date, { date = it })
             },
             dismissButton = { TextButton(onClick = { editDateId = null }) { Text("取消") } },
             confirmButton = {
@@ -278,6 +267,7 @@ private fun TimetableChoice(
     selected: Boolean,
     onSelect: () -> Unit,
     onRename: () -> Unit,
+    onOverwrite: () -> Unit,
     onDelete: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -304,6 +294,15 @@ private fun TimetableChoice(
                         onRename()
                     }
                 )
+                if (selected) {
+                    DropdownMenuItem(
+                        text = { Text("覆盖当前课表") },
+                        onClick = {
+                            menuOpen = false
+                            onOverwrite()
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("删除课表", color = MaterialTheme.colorScheme.error) },
                     leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },

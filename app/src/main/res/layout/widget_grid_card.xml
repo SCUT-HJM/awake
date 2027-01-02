@@ -46,6 +46,15 @@
             android:paddingEnd="1dp">
 
             <TextView
+                android:id="@+id/widget_grid_card_badge"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textSize="8sp" />
+
+            <TextView
                 android:id="@+id/widget_grid_card_name"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -61,6 +70,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-condensed"
+                android:textScaleX="0.9"
                 android:gravity="center"
                 android:includeFontPadding="false"
                 android:maxLines="1"
@@ -72,6 +82,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-condensed"
+                android:textScaleX="0.9"
                 android:gravity="center"
                 android:includeFontPadding="false"
                 android:maxLines="1"
@@ -79,6 +90,8 @@
 
             <TextView
                 android:id="@+id/widget_grid_card_room"
+                android:fontFamily="sans-serif-condensed"
+                android:textScaleX="0.9"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"

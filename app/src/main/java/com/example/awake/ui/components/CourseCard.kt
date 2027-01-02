@@ -17,9 +17,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -28,19 +28,23 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.awake.data.local.CourseSlotEntity
 import com.example.awake.ui.theme.LocalDarkTheme
+import com.example.awake.ui.theme.awakeColorScheme
+import com.example.awake.ui.theme.timetableBackground
 
 data class CoursePalette(
     val background: Color,
@@ -88,161 +92,107 @@ internal fun WeekGridCourseCard(
     showCourseName: Boolean = true,
     showTeacher: Boolean = true,
     showRoom: Boolean = true,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
-    val resolvedPalette = palette ?: paletteForAccent(course.color, LocalDarkTheme.current)
+    val dark = LocalDarkTheme.current
     val exam = course.examDate != null
-    val span = (course.endPeriod - course.startPeriod + 1).coerceAtLeast(1)
+    val colors = cardColors(palette ?: paletteForAccent(course.color, dark), dark, exam, isCurrentWeek)
     val height = if (exam) range.height else (range.height - 5.dp).coerceAtLeast(minOf(28.dp, range.height))
-    val hasRoom = showRoom && course.room.isNotBlank()
-    val accent = resolvedPalette.accent
+    val compact = laneCount > 1
     val laneWidth = (columnWidth / laneCount).coerceAtLeast(1.dp)
-    val laneStart = laneWidth * laneIndex
-    val laneInset = if (laneCount == 1) 3.dp else 1.dp
-    val textInset = if (laneCount == 1) 3.dp else 1.dp
+    val inset = if (compact) 1.dp else 2.dp
     val shape = RoundedCornerShape(8.dp)
-    val outline = if (exam) {
-        Modifier.examOutline(MaterialTheme.colorScheme.tertiary)
-    } else {
-        Modifier.border(1.dp, accent.copy(alpha = 0.75f), shape)
+    val outline = if (exam) Modifier.examOutline(colors.border) else Modifier.border(1.dp, colors.border, shape)
+    val density = LocalDensity.current
+    val measure = rememberTextMeasurer()
+    val lineHeight = if (compact) 11.sp else 13.sp
+    val heading = TextStyle(
+        fontSize = if (compact) 9.sp else 11.sp, lineHeight = lineHeight, fontWeight = FontWeight.Bold,
+        color = colors.text, textAlign = TextAlign.Center, letterSpacing = 0.sp
+    )
+    val detail = heading.copy(fontSize = if (compact) 8.sp else 10.sp, fontWeight = FontWeight.Normal)
+    val widthPx = with(density) { (laneWidth - inset * 4).roundToPx() } - 1
+    val verticalPadding = if (exam) 2.dp else 4.dp
+    // 字体回退可能会把中文行高撑大，按排版结果分配行数。
+    val linePx = remember(measure, heading, detail) {
+        maxOf(
+            measure.measure("课", style = heading).size.height,
+            measure.measure("考", style = detail).size.height,
+            measure.measure("09:00", style = detail).size.height
+        )
+    }
+    val heightPx = with(density) { (height - verticalPadding * 2).roundToPx() }
+    val locationStyle = remember(measure, widthPx, detail, compact, density) {
+        // 七列同屏并排时，先压缩数字的字宽，给时钟和房号保留完整的一行。
+        val numeric = if (compact) {
+            detail.copy(fontSize = with(density) { minOf(8.sp.toDp(), 9.5.dp).toSp() })
+        } else detail
+        val fullWidth = measure.measure(if (compact) "00:00" else "A0000", style = numeric).size.width
+        val scale = ((widthPx - 4f) / fullWidth.coerceAtLeast(1)).coerceIn(0.52f, 1f)
+        numeric.copy(textGeometricTransform = TextGeometricTransform(scaleX = scale))
+    }
+    val name = (if (exam) course.name.removeSuffix("（考试）") else course.name)
+        .ifBlank { "未命名" }.takeIf { showCourseName }
+    val room = course.room.takeIf { showRoom && it.isNotBlank() }
+    val teacher = course.teacher.takeIf { showTeacher && it.isNotBlank() }
+    val content = remember(course, heightPx, linePx, measure, widthPx, heading, locationStyle, name, room, teacher, isCurrentWeek, currentWeek, totalWeeks) {
+        fun fits(text: String, style: TextStyle) =
+            measure.measure(AnnotatedString(text), style = style, maxLines = 1, softWrap = false).size.width <= widthPx
+        val clocksFit = exam && course.exactStartTime?.let { fits(it, locationStyle) } == true &&
+            course.exactEndTime?.let { fits(it, locationStyle) } == true
+        val clockPx = if (clocksFit) measure.measure("09:00", style = locationStyle).size.height else linePx
+        gridCardText(
+            cardLineBudget(heightPx, linePx, clockPx, clocksFit), name, room, teacher, exam, course.exactStartTime, course.exactEndTime, isCurrentWeek,
+            weekParityLabel(course.rawWeekText, currentWeek, totalWeeks),
+            fitsTitle = { fits(it, heading) }, fitsDetail = { fits(it, detail) },
+            fitsLocation = { fits(it, locationStyle) }
+        )
     }
     Box(
         modifier = modifier
-            .offset(x = laneStart, y = range.top)
+            .offset(x = laneWidth * laneIndex, y = range.top)
             .width(laneWidth)
             .height(height)
-            .padding(horizontal = laneInset, vertical = if (exam) 0.dp else 2.dp)
-            .alpha(if (isCurrentWeek) 1f else 0.42f)
+            .padding(horizontal = inset, vertical = if (exam) 0.dp else 2.dp)
             .clip(shape)
-            .background(resolvedPalette.background)
+            .background(colors.fill)
             .then(outline)
-            .clickable(onClick = onClick)
-            .padding(horizontal = textInset, vertical = if (exam) 2.dp else 4.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = inset, vertical = 2.dp)
             .semantics {
-                contentDescription = buildString {
-                    if (showCourseName) append(course.name)
-                    if (exam) {
-                        if (showCourseName) append("，")
-                        append("考试，${course.examDate}，${course.exactStartTime}–${course.exactEndTime}")
-                    } else {
-                        append("，第${course.startPeriod}到${course.endPeriod}节")
-                    }
-                    if (hasRoom) append("，${course.room}")
-                    if (exam && showTeacher && course.teacher.isNotBlank()) append("，${course.teacher}")
-                    if (!isCurrentWeek) append("，非本周课程")
-                }
+                contentDescription = listOfNotNull(
+                    name,
+                    if (exam) "考试，${course.examDate}，${course.exactStartTime}–${course.exactEndTime}"
+                    else "第${course.startPeriod}到${course.endPeriod}节",
+                    room, teacher, "非本周课程".takeUnless { isCurrentWeek }
+                ).joinToString("，")
             },
         contentAlignment = Alignment.Center
     ) {
-        if (exam) {
-            ExamCardContent(
-                course, width = laneWidth - (laneInset + textInset) * 2, height = height - 4.dp,
-                showCourseName = showCourseName, showRoom = hasRoom, showTeacher = showTeacher
-            )
-        } else {
-            val lineHeight = 13.sp
-            val linesThatFit = ((height - 12.dp) / with(LocalDensity.current) { lineHeight.toDp() }).toInt()
-            val nameLines = (linesThatFit - if (hasRoom) 1 else 0).coerceIn(1, if (laneCount > 1 || span >= 3) 4 else 2)
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (showCourseName) {
-                    Text(
-                        text = course.name.ifBlank { "未命名" },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = if (laneCount > 1) 10.sp else MaterialTheme.typography.labelSmall.fontSize,
-                        textAlign = TextAlign.Center,
-                        lineHeight = lineHeight,
-                        maxLines = nameLines,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (hasRoom) {
-                    Text(
-                        text = course.room,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = if (laneCount > 1) 8.5.sp else 11.sp,
-                        letterSpacing = if (laneCount > 1) 0.sp else MaterialTheme.typography.labelSmall.letterSpacing,
-                        lineHeight = lineHeight,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (showTeacher && course.teacher.isNotBlank()) {
-                    Text(
-                        text = course.teacher,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.sp,
-                        lineHeight = lineHeight,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                weekParityLabel(course.rawWeekText, currentWeek, totalWeeks)?.let {
-                    StatusPill(it, accent)
-                }
-            }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            content.badge?.let { Text(it, style = detail, maxLines = 1) }
+            content.title.forEach { Text(it, style = heading, maxLines = 1) }
+            content.start?.let { Text(it, style = locationStyle, maxLines = 1) }
+            content.end?.let { Text(it, style = locationStyle, maxLines = 1) }
+            content.room?.let { Text(it, style = locationStyle, maxLines = 1) }
+            content.teacher?.let { Text(it, style = detail.copy(fontSize = if (compact) 8.sp else 9.sp), maxLines = 1) }
         }
     }
 }
 
-@Composable
-private fun ExamCardContent(
-    course: CourseSlotEntity,
-    width: Dp,
-    height: Dp,
-    showCourseName: Boolean,
-    showRoom: Boolean,
-    showTeacher: Boolean
-) {
-    val lineHeight = 11.sp
-    val density = LocalDensity.current
-    val lines = (height / with(density) { lineHeight.toDp() }).toInt().coerceAtLeast(1)
-    val compact = width < with(density) { 26.sp.toDp() }
-    val detailsStyle = MaterialTheme.typography.labelSmall.copy(
-        fontSize = if (compact) 8.sp else 9.sp,
-        letterSpacing = 0.sp,
-        lineHeight = lineHeight
-    )
-    val textMeasurer = rememberTextMeasurer()
-    val availableWidth = with(density) { width.roundToPx() } - 1
-    fun fits(text: String): Boolean =
-        textMeasurer.measure(AnnotatedString(text), style = detailsStyle, maxLines = 1, softWrap = false)
-            .size.width <= availableWidth
+internal data class GridCardColors(val fill: Color, val border: Color, val text: Color)
 
-    val times = listOfNotNull(course.exactStartTime, course.exactEndTime)
-    val timeRange = times.joinToString("–")
-    val clock = when {
-        lines >= 2 && fits(timeRange) -> listOf(timeRange)
-        lines >= 3 && times.all(::fits) -> times
-        else -> emptyList()
-    }
-    val room = course.room.takeIf { showRoom && lines - clock.size >= 3 }
-    val teacher = course.teacher.takeIf { showTeacher && it.isNotBlank() && lines - clock.size >= 5 }
-    val title = course.name.removeSuffix("（考试）").takeIf { showCourseName && it.isNotBlank() } ?: "考试"
-    val detail = clock + listOfNotNull(room, teacher)
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            fontSize = if (compact) 9.sp else 11.sp,
-            textAlign = TextAlign.Center,
-            lineHeight = lineHeight,
-            maxLines = (lines - detail.size).coerceIn(1, 4),
-            overflow = TextOverflow.Ellipsis
-        )
-        detail.forEach { text ->
-            Text(
-                text = text,
-                style = detailsStyle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
+internal fun cardColors(palette: CoursePalette, dark: Boolean, exam: Boolean, current: Boolean): GridCardColors {
+    val theme = awakeColorScheme(dark)
+    val fill = palette.background
+    val border = if (exam) theme.tertiary else lerp(fill, palette.accent, 0.75f)
+    if (current) return GridCardColors(fill, border, theme.onSurface)
+    val paper = timetableBackground(dark)
+    return GridCardColors(
+        lerp(paper, fill, 0.32f), lerp(paper, border, 0.48f),
+        if (dark) Color(0xFFB3BCD2) else Color(0xFF535D75)
+    )
 }
 
 internal fun Modifier.examOutline(color: Color): Modifier = drawWithCache {
@@ -262,16 +212,6 @@ internal fun Modifier.examOutline(color: Color): Modifier = drawWithCache {
     }
 }
 
-@Composable
-private fun StatusPill(text: String, accent: Color) {
-    Box(
-        modifier = Modifier
-            .background(accent.copy(alpha = 0.13f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 3.dp, vertical = 2.dp)
-    ) {
-        Text(text, color = accent, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-    }
-}
 
 /**
  * 由课程主记录存储的颜色（accent）派生卡片配色。

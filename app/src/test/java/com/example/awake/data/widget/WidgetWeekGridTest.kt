@@ -37,6 +37,13 @@ class WidgetWeekGridTest {
     )
 
     @Test
+    fun resizeLeavesRoomForChromeAndWholeRows() {
+        assertEquals(50f, WidgetDimensions(360, 0).rowHeight(1f).value, 0.01f)
+        assertEquals(51f, WidgetDimensions(360, 520).rowHeight(1f).value, 0.01f)
+        assertTrue(WidgetDimensions(360, 520).rowHeight(1.5f).value >= 60)
+    }
+
+    @Test
     fun examUsesMinuteOffsetsAndSharesTheDayWithAnOverlappingLesson() {
         val normalGrid = buildWidgetWeekSegments(periods, listOf(lesson), 1, 16, setOf(1))
         val examGrid = buildWidgetWeekSegments(periods, listOf(lesson, morningExam), 1, 16, setOf(1, 2))

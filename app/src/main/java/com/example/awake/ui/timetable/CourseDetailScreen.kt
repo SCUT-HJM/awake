@@ -5,8 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,14 +18,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -105,9 +108,11 @@ fun CourseDetailScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(current.name, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
-            if (current.teacher.isNotBlank()) Text(current.teacher, color = MaterialTheme.colorScheme.onSurfaceVariant)
             selected?.let {
                 SectionCard(it, highlighted = true, onEdit = { onEditSection(it.id) }, onDelete = { deletingSection = it.id })
+            }
+            if (current.teacher.isNotBlank() && current.teacher != selected?.teacher) {
+                Text(current.teacher, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val availableKinds = if (examsOnly) listOf(SessionKind.EXAM) else SessionKind.entries
@@ -227,22 +232,41 @@ private fun SectionCard(
                 termStart.plusWeeks(singleWeek - 1L).plusDays(section.dayOfWeek - 1L)
             } else null
             val day = listOfNotNull(examDate ?: labDate?.toString(), weekday.takeIf { it.isNotEmpty() }).joinToString(" ")
-            if (highlighted) Text(if (examDate != null) "考试时间" else "当前时段", style = MaterialTheme.typography.labelLarge)
-            Text(
-                if (examDate != null) "$day · ${section.exactStartTime}–${section.exactEndTime}"
-                else "$day · ${periodRange(section.startPeriod, section.endPeriod)}",
-                style = MaterialTheme.typography.titleMedium
-            )
-            Text(section.room.ifBlank { if (examDate != null) "考场待定" else "教室待定" }, style = MaterialTheme.typography.bodyLarge)
+            val time = if (examDate != null) "$day · ${section.exactStartTime}–${section.exactEndTime}"
+                else "$day · ${periodRange(section.startPeriod, section.endPeriod)}"
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (highlighted) {
+                        Text(if (examDate != null) "考试时间" else "当前时段", style = MaterialTheme.typography.labelLarge)
+                    }
+                    Text(time, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        section.room.ifBlank { if (examDate != null) "考场待定" else "教室待定" },
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+                Box {
+                    var menuOpen by remember(section.id) { mutableStateOf(false) }
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "管理时段，$time")
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("删除时段", color = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            }
+                        )
+                    }
+                }
+            }
             if (section.teacher.isNotBlank()) Text(section.teacher, style = MaterialTheme.typography.bodyMedium)
             if (section.rawWeekText.isNotBlank()) {
                 val weeks = if (parsedWeeks.warning == null) "第 ${WeekSelection.format(parsedWeeks.weeks)} 周" else section.rawWeekText
                 Text(weeks, style = MaterialTheme.typography.bodyMedium)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (examDate == null) TextButton(onClick = onEdit) { Text("编辑时段") }
-                TextButton(onClick = onDelete) { Text("删除时段") }
-            }
+            if (examDate == null) TextButton(onClick = onEdit) { Text("编辑时段") }
         }
     }
 }

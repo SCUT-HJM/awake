@@ -59,8 +59,11 @@ class AwakeWidgetConfigActivity : ComponentActivity() {
                     local = container.localRepository,
                     onPicked = { timetableId ->
                         if (widgetId >= 0) {
-                            AwakeWidgetPrefs(this).setTimetableId(widgetId, timetableId)
-                            AwakeWidgetUpdater.requestUpdate(this)
+                            AwakeWidgetPrefs(this).apply {
+                                setTimetableId(widgetId, timetableId)
+                                resetWeek(widgetId)
+                            }
+                            AwakeWidgetUpdater.requestUpdate(this, resetToCurrentWeek = false)
                             finishConfigure(widgetId)
                         } else {
                             finish()
